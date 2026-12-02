@@ -86,7 +86,8 @@ runs:
       run: |-
         mkdir -p "${RUNNER_TEMP}/gemini-api"
         cd "${RUNNER_TEMP}/gemini-api"
-        curl -sSfL --connect-timeout 15 --max-time 180 -o gemini-api.tar.gz \
+        # A failed download (a transient HTTP error from the release host) is tried again.
+        curl -sSfL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 5 --retry-all-errors -o gemini-api.tar.gz \
           "https://github.com/google-gemini/gemini-api-cli/releases/download/${VERSION}/gemini-api_Linux_x86_64.tar.gz"
         echo "${SHA256}  gemini-api.tar.gz" | sha256sum -c -
         tar xzf gemini-api.tar.gz
@@ -149,8 +150,11 @@ runs:
         GH_TOKEN: '${{ inputs.github_token }}'
         GITHUB_MCP_URL: 'https://api.githubcopilot.com/mcp/'
       run: |-
-        # The header comes from stdin, so the token is not on curl's command line.
-        http_status="$(curl -sS --connect-timeout 15 --max-time 60 -o "${RUNNER_TEMP}/mcp-init.txt" -w '%{http_code}' -X POST "${GITHUB_MCP_URL}" \
+        # The header comes from stdin, so the token is not on curl's command line. An answer curl
+        # treats as transient (a timeout, HTTP 408, 429 or a 5xx gateway error such as 502 or
+        # 503) is tried again, after any Retry-After that fits in a minute of retries; a refused
+        # token is not.
+        http_status="$(curl -sS --connect-timeout 15 --max-time 60 --retry 3 --retry-max-time 60 -o "${RUNNER_TEMP}/mcp-init.txt" -w '%{http_code}' -X POST "${GITHUB_MCP_URL}" \
           -H @- \
           -H 'Content-Type: application/json' \
           -H 'Accept: application/json, text/event-stream' \
@@ -186,6 +190,7 @@ runs:
         ACTION_PATH: '${{ github.action_path }}'
         AGENT: 'antigravity-preview-09-2026'
         POLL_SECONDS: '15'
+        START_ATTEMPTS: '4'
         TIMEOUT_SECONDS: '${{ inputs.timeout_seconds }}'
       run: |-
         umask 077
@@ -205,15 +210,25 @@ runs:
             kill "${child_pid}" 2> /dev/null || true
           fi
           if [[ -z "${interaction_id}" && "${finished}" != 'yes' && -s "${start_file:-}" ]]; then
-            late_id="$(tr -d '"[:space:]' < "${start_file}")"
+            # Shell builtins only, so that cleanup cannot stop short of the deletions.
+            late_id="$(< "${start_file}")" || late_id=''
+            late_id="${late_id//[\"[:space:]]/}"
             if [[ "${late_id}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
               interaction_id="${late_id}"
             fi
           fi
-          rm -f "${request_file}" "${interaction_file}" "${start_file:-}"
+          # A child started a moment before the signal may not be in child_pid yet.
+          pkill -TERM -P "$$" 2> /dev/null || true
+          # Nothing here writes to the log before the deletions and the cancel, so a log that
+          # does not drain cannot hold them up. What an interrupted start request had written
+          # to stderr is not shown.
+          rm -f "${request_file}" "${interaction_file}" "${start_file:-}" "${start_errors:-}" "${retry_file:-}"
           if [[ -n "${interaction_id}" && "${finished}" != 'yes' ]]; then
-            echo 'Cancelling the unfinished agent run.'
-            timeout 8 gemini-api agent cancel "${interaction_id}" || true
+            if timeout 8 gemini-api agent cancel "${interaction_id}" > /dev/null 2>&1; then
+              echo 'Cancelled the unfinished agent run.'
+            else
+              echo '::warning::Could not cancel the unfinished agent run; the token ceiling in its request bounds its cost.'
+            fi
           fi
         }
         trap cleanup EXIT
@@ -282,26 +297,94 @@ runs:
         started="$(date +%s)"
         deadline="$(( started + TIMEOUT_SECONDS ))"
         start_file="${RUNNER_TEMP}/agent-start-${MODE}.txt"
-        start_rc=0
-        timeout 120 gemini-api agent run \
-          --agent "${AGENT}" \
-          --body "@${request_file}" \
-          --background --stream=false --output-format json --jq '.id // empty' > "${start_file}" &
-        child_pid="$!"
-        wait "${child_pid}" || start_rc="$?"
-        child_pid=''
-        rm -f "${request_file}"
-        raw_id="$(tr -d '"[:space:]' < "${start_file}")"
-        if [[ "${raw_id}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-          interaction_id="${raw_id}"
-        fi
-        # Read once: from here on cleanup must not pick the file up again.
-        rm -f "${start_file}"
-        if (( start_rc != 0 )) || [[ -z "${interaction_id}" ]]; then
-          # A start request that failed after returning an ID keeps it, so cleanup cancels the run.
-          echo "::error::The agent run did not start cleanly (exit ${start_rc})."
-          exit 1
-        fi
+        start_errors="${RUNNER_TEMP}/agent-start-errors-${MODE}.txt"
+        retry_file="${RUNNER_TEMP}/agent-start-retry-${MODE}.txt"
+        # A start the API refuses for its rate limit (HTTP 429) created no run, so it is tried
+        # again after the wait the API names, at most START_ATTEMPTS times in all and only while
+        # the deadline leaves room for the start request. The limit is per Google Cloud project, and
+        # runs on several repositories that share a key can meet it together. Any other failure is final.
+        attempt=0
+        while true; do
+          attempt="$(( attempt + 1 ))"
+          start_rc=0
+          timeout 120 gemini-api agent run \
+            --agent "${AGENT}" \
+            --body "@${request_file}" \
+            --background --stream=false --output-format json --jq '.id // empty' > "${start_file}" 2> "${start_errors}" &
+          child_pid="$!"
+          wait "${child_pid}" || start_rc="$?"
+          child_pid=''
+          # Shell builtins only: a failing tool here would leave the run uncancelled.
+          raw_id="$(< "${start_file}")" || raw_id=''
+          raw_id="${raw_id//[\"[:space:]]/}"
+          if [[ "${raw_id}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            interaction_id="${raw_id}"
+          fi
+          # Read once: from here on cleanup must not pick the file up again.
+          rm -f "${start_file}"
+          # The CLI's own message stays in the log. Like every wait in this step, the copy runs
+          # in the background, so that a log that does not drain cannot keep a cancel signal
+          # from ending the step.
+          if [[ -s "${start_errors}" ]]; then
+            cat "${start_errors}" >&2 &
+            child_pid="$!"
+            wait "${child_pid}"
+            child_pid=''
+          fi
+          if (( start_rc == 0 )) && [[ -n "${interaction_id}" ]]; then
+            break
+          fi
+          # Only the CLI's refusal (exit 1) with no ID, whose whole message is a JSON object with a
+          # top-level HTTP status of 429. A start request that failed after returning an ID keeps
+          # it, so cleanup cancels the run; a timed-out request may have started one.
+          retry_in=''
+          if (( start_rc == 1 )) && [[ -z "${interaction_id}" ]]; then
+            # In the background like every wait here, so that a cancel signal is not held up.
+            python3 -I -c '
+        import json, re, sys
+        def strict(pairs):
+            if len({key for key, _ in pairs}) != len(pairs):
+                raise ValueError("duplicate key")
+            return dict(pairs)
+        def no_constant(name):
+            raise ValueError(name)
+        try:
+            with open(sys.argv[1], encoding="utf-8") as errors:
+                refusal = json.load(errors, object_pairs_hook=strict, parse_constant=no_constant)
+        except (OSError, ValueError):
+            sys.exit(0)
+        status = refusal.get("status_code") if isinstance(refusal, dict) else None
+        if type(status) is not int or status != 429:
+            sys.exit(0)
+        nested = refusal.get("error")
+        messages = [refusal.get("message"), nested.get("message") if isinstance(nested, dict) else None]
+        named = next((m for m in (re.search(r"retry in ([0-9]+)s", text) for text in messages if isinstance(text, str)) if m), None)
+        seconds = 30 if named is None else 90 if len(named.group(1)) > 6 else int(named.group(1))
+        print(min(max(seconds, 1), 90))
+        ' "${start_errors}" > "${retry_file}" &
+            child_pid="$!"
+            wait "${child_pid}"
+            child_pid=''
+            retry_in="$(< "${retry_file}")"
+          fi
+          now="$(date +%s)"
+          if [[ -z "${retry_in}" ]] || (( attempt >= START_ATTEMPTS )) || (( now + retry_in + 120 > deadline )); then
+            echo "::error::The agent run did not start cleanly (exit ${start_rc})."
+            exit 1
+          fi
+          echo "::warning::The Gemini API refused to start the run for its rate limit; trying again in ${retry_in} seconds (attempt ${attempt} of ${START_ATTEMPTS})."
+          sleep "${retry_in}" &
+          child_pid="$!"
+          wait "${child_pid}"
+          child_pid=''
+          # The wait itself may have taken longer than asked.
+          now="$(date +%s)"
+          if (( now + 120 > deadline )); then
+            echo '::error::No time is left to start the agent run after waiting for the rate limit.'
+            exit 1
+          fi
+        done
+        rm -f "${request_file}" "${start_errors}" "${retry_file}"
         echo "Interaction: ${interaction_id}"
 
         # Everything read from the API below is treated as possibly malformed: an unreadable

@@ -277,6 +277,24 @@ reusable-gemini-dispatch.yml
   still going at `timeout_seconds`, or when the job is cancelled, is cancelled at Google by
   the step's exit trap. Only a terminal status counts as finished; an unreadable poll is
   retried until the deadline.
+- **Transient failures before the run.** The CLI download tries up to four times, five
+  seconds apart, whatever the failure, and the MCP
+  preflight retries what curl treats as transient (a timeout, HTTP 408, 429, 500 and the
+  5xx gateway errors, after any `Retry-After` that fits in a minute of retries; never a
+  refused token). A start request the API refuses for its
+  rate limit is sent again: only when the CLI exits 1 with no run ID and its whole error
+  output is one strict JSON object (no duplicate keys, no `NaN`) whose top-level
+  `status_code` is the integer 429. It waits the seconds the
+  message names ("retry in Ns", 30 when none, more than six digits as 90, kept between 1
+  and 90), up to four attempts, and only while the deadline leaves room for the start
+  request, checked before and after the wait. The limit counts input
+  tokens per Google Cloud project, so runs on several repositories that share a key (Dependabot opens
+  its pull requests in a burst) can meet it together. Every other start failure is final
+  (a timed-out start may have created a run), a start that returned an ID is never sent
+  again, and the exit trap stops any child the step started, including one whose PID it
+  had not recorded yet, deletes the request and cancels the run before it writes to the log
+  (the stderr of a start request a cancel interrupts is not shown), and logs whether the
+  cancel succeeded.
 - **What the agent can reach.** The hosted MCP server, limited by the `X-MCP-Tools` header to
   the pull request read/review tools (plus `merge_pull_request` in merge mode), and git over
   `github.com` with the job token attached by the sandbox's egress proxy. Review mode has

@@ -1128,3 +1128,655 @@ def test_review_mode_does_not_read_the_listing(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "Merge path" not in result.stdout
     assert DIRECT_HEADING not in json.loads(request.read_text(encoding="utf-8"))["input"]
+
+
+RATE_LIMITED = """{
+  "error": {
+    "code": "too_many_requests",
+    "message": "Rate limit exceeded for model antigravity (limit: 2000000 input tokens per minute on Tier 3). Please retry in %ss or upgrade your tier at https://ai.dev/rate-limit."
+  },
+  "error_type": "rate_limit_error",
+  "exit_code": 1,
+  "hints": [
+    "Rate limited — retry after a delay"
+  ],
+  "message": "Rate limit exceeded for model antigravity (limit: 2000000 input tokens per minute on Tier 3). Please retry in %ss or upgrade your tier at https://ai.dev/rate-limit.",
+  "status_code": 429
+}"""
+
+
+def action_steps():
+    import yaml
+
+    return yaml.safe_load((ROOT / "actions" / "gemini-agent" / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+
+
+def start_command(tmp_path, answers, **overrides):
+    """The start request of the action's run step, with a stand-in `gemini-api` that gives
+    `answers` in turn, each (stdout, stderr, exit status): (argv, env, calls file)."""
+    step = [step for step in action_steps() if step.get("id") == "run"][0]
+    run = step["run"]
+    start = run.index('started="$(date +%s)"\n')
+    end = run.index('echo "Interaction: ${interaction_id}"\n', start) + len('echo "Interaction: ${interaction_id}"\n')
+    cleanup = run[run.index("cleanup() {\n") : run.index("trap 'exit 143' TERM\n") + len("trap 'exit 143' TERM\n")]
+    assert run.index(cleanup) < start
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "gemini-api-calls.txt"
+    for i, (out, err, status) in enumerate(answers, start=1):
+        if status == "hang":
+            (tmp_path / f"answer-{i}.hang").write_text("", encoding="utf-8")
+            status = 0
+        (tmp_path / f"answer-{i}.out").write_text(out, encoding="utf-8")
+        (tmp_path / f"answer-{i}.err").write_text(err, encoding="utf-8")
+        (tmp_path / f"answer-{i}.status").write_text(str(status), encoding="utf-8")
+    (bin_dir / "gemini-api").write_text(
+        "#!/bin/bash\n"
+        'if [[ "$2" != run ]]; then\n'
+        f'  echo "$1 $2 $3" >> "{calls}"\n'
+        '  exit "${CANCEL_STATUS:-0}"\n'
+        'fi\n'
+        f'echo "$1 $2" >> "{calls}"\n'
+        f'n="$(grep -c "agent run" "{calls}")"\n'
+        f'cat "{tmp_path}/answer-$n.out"\n'
+        f'cat "{tmp_path}/answer-$n.err" >&2\n'
+        f'if [[ -e "{tmp_path}/answer-$n.hang" ]]; then echo "$$" > "{tmp_path}/hanging.pid"; exec /bin/sleep 30; fi\n'
+        f'exit "$(cat "{tmp_path}/answer-$n.status")"\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "gemini-api").chmod(0o755)
+    (bin_dir / "sleep").write_text(f'#!/bin/bash\necho "$$ $1" >> "{tmp_path}/sleeps.txt"\nexec /bin/sleep "$SLEEP_SCALE"\n', encoding="utf-8")
+    (bin_dir / "sleep").chmod(0o755)
+    request = tmp_path / "agent-request-review.json"
+    request.write_text("{}", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path),
+        "MODE": "review",
+        "AGENT": step["env"]["AGENT"],
+        "START_ATTEMPTS": step["env"]["START_ATTEMPTS"],
+        "TIMEOUT_SECONDS": "1500",
+        # Every wait the step asks for is cut to this, and the wait asked for is recorded.
+        "SLEEP_SCALE": "0.01",
+    }
+    env.update(overrides)
+    head = (
+        f"request_file='{request}'\ninteraction_file='{tmp_path}/agent-interaction-review.json'\n"
+        "interaction_id=''\nfinished='no'\nchild_pid=''\n" + cleanup
+    )
+    # A run that started is finished here, so the exit trap has nothing to cancel.
+    script = head + run[start:end] + "finished='yes'\n"
+    return ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env, calls
+
+
+def start_step(tmp_path, answers, **overrides):
+    """Runs the start request to its end: (result, calls, waits asked for)."""
+    argv, env, calls = start_command(tmp_path, answers, **overrides)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    sleeps = tmp_path / "sleeps.txt"
+    waits = [int(line.split()[1]) for line in sleeps.read_text(encoding="utf-8").splitlines()] if sleeps.exists() else []
+    return result, calls.read_text(encoding="utf-8").splitlines(), waits
+
+
+def refused(seconds="19"):
+    return ("", RATE_LIMITED % (seconds, seconds), 1)
+
+
+STARTED = ('"run-123"\n', "", 0)
+
+
+def test_a_start_refused_for_the_rate_limit_is_tried_again_after_the_named_wait(tmp_path):
+    result, calls, waits = start_step(tmp_path, [refused("19"), refused("7"), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert calls == ["agent run"] * 3
+    assert waits == [19, 7]
+    assert result.stdout.splitlines()[-1] == "Interaction: run-123"
+    assert result.stdout.count("::warning::The Gemini API refused to start the run for its rate limit") == 2
+    assert "attempt 1 of 4" in result.stdout and "attempt 2 of 4" in result.stdout
+    # Every attempt's own message is in the log, in order.
+    first, second = RATE_LIMITED % ("19", "19"), RATE_LIMITED % ("7", "7")
+    assert result.stderr == first + second
+    # The request (it holds the tokens) and the captured messages are gone.
+    assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+
+
+def test_a_start_still_refused_after_the_last_attempt_fails_the_step(tmp_path):
+    result, calls, waits = start_step(tmp_path, [refused()] * 5)
+
+    assert result.returncode == 1
+    assert calls == ["agent run"] * 4
+    assert waits == [19, 19, 19]
+    assert "::error::The agent run did not start cleanly (exit 1)." in result.stdout
+    assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Any other refusal or failure is final.
+        ("", '{"error": {"code": "permission_denied"}, "status_code": 403}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 500}', 1),
+        ("", '{"error": {"code": "x"}, "status_code": 4290}', 1),
+        ("", '{"error": {"code": "x"}, "status_code": "429"}', 1),
+        ("", '{"error": {"status_code": 429}, "status_code": 500}', 1),
+        ("", 'warning: something\n' + RATE_LIMITED % ("19", "19"), 1),
+        ("", RATE_LIMITED % ("19", "19") + "\nwarning: something", 1),
+        ("", RATE_LIMITED % ("19", "19"), 0),
+        ("", RATE_LIMITED % ("19", "19"), 124),
+        ("", RATE_LIMITED % ("19", "19"), 2),
+        # Not one strict JSON object with an integer 429.
+        ("", '{"status_code": 429, "extra": NaN}', 1),
+        ("", '{"status_code": 500, "status_code": 429}', 1),
+        ("", '{"status_code": 429.000000000000001}', 1),
+        ("", '{"status_code": 429.0}', 1),
+        ("", '{"status_code": true}', 1),
+        ("", "429", 1),
+        ("", "[429]", 1),
+        ("", "", 124),
+        ("", "", 0),
+        ('"not an id!"\n', "", 0),
+        # A start that returned an ID is a run; it is not started a second time.
+        ('"run-123"\n', RATE_LIMITED % ("19", "19"), 1),
+    ],
+)
+def test_other_start_failures_are_not_tried_again(tmp_path, answer):
+    result, calls, waits = start_step(tmp_path, [answer, STARTED])
+
+    assert result.returncode == 1
+    assert calls[0] == "agent run" and calls.count("agent run") == 1
+    assert waits == []
+    assert "::error::The agent run did not start cleanly" in result.stdout
+    # The CLI's message is in the log once, not again from the exit trap.
+    if answer[1]:
+        assert result.stderr.count(answer[1]) == 1
+
+
+def test_a_start_that_returned_an_id_and_failed_is_cancelled(tmp_path):
+    result, calls, _ = start_step(tmp_path, [('"run-123"\n', RATE_LIMITED % ("19", "19"), 1)])
+
+    assert result.returncode == 1
+    assert calls == ["agent run", "agent cancel run-123"]
+
+
+@pytest.mark.parametrize(
+    "named, wait",
+    [
+        ("0", 1),
+        ("08", 8),
+        ("90", 90),
+        ("91", 90),
+        ("3600", 90),
+        ("10000", 90),
+        ("9" * 5000, 90),
+        # Seven digits count as more than six, whatever their value.
+        ("0000007", 90),
+    ],
+)
+def test_the_wait_before_another_start_is_bounded(tmp_path, named, wait):
+    result, _, waits = start_step(tmp_path, [refused(named), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [wait]
+    assert f"trying again in {wait} seconds" in result.stdout
+    # Only the CLI's own message: no shell arithmetic error.
+    assert result.stderr == refused(named)[1]
+
+
+def test_the_wait_is_read_from_the_nested_message_too(tmp_path):
+    answer = ("", '{"error": {"code": "too_many_requests", "message": "Please retry in 12s."}, "status_code": 429}', 1)
+    result, _, waits = start_step(tmp_path, [answer, STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [12]
+
+
+def test_a_refusal_that_names_no_wait_waits_thirty_seconds(tmp_path):
+    answer = ("", '{"error": {"code": "too_many_requests"}, "status_code": 429}', 1)
+    result, _, waits = start_step(tmp_path, [answer, STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [30]
+
+
+def test_no_start_is_tried_again_once_the_deadline_leaves_no_room(tmp_path):
+    # 120 seconds: the start request alone may take all of them.
+    result, calls, waits = start_step(tmp_path, [refused("1"), STARTED], TIMEOUT_SECONDS="120")
+
+    assert result.returncode == 1
+    assert calls == ["agent run"]
+    assert waits == []
+
+
+def test_a_cancel_signal_ends_the_step_during_the_wait_before_another_start(tmp_path):
+    import signal
+    import time
+
+    argv, env, calls = start_command(tmp_path, [refused("60"), STARTED], SLEEP_SCALE="30")
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sleeps = tmp_path / "sleeps.txt"
+    try:
+        waited = time.monotonic()
+        while not sleeps.exists():
+            assert time.monotonic() - waited < 15 and process.poll() is None
+            time.sleep(0.05)
+        sent = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=10) == 130
+        assert time.monotonic() - sent < 5
+        # The step's own cleanup stopped the wait and deleted the request.
+        sleep_pid = int(sleeps.read_text(encoding="utf-8").split()[0])
+        stopped = time.monotonic()
+        while Path(f"/proc/{sleep_pid}").exists():
+            assert time.monotonic() - stopped < 5
+            time.sleep(0.05)
+        assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
+        assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+    finally:
+        process.kill()
+
+
+def test_the_downloads_and_the_preflight_try_a_transient_failure_again():
+    steps = {step["name"]: step["run"] for step in action_steps() if "run" in step}
+    download = [line for line in steps["Install the Gemini API CLI"].splitlines() if line.lstrip().startswith("curl ")]
+    preflight = [line for line in steps["Check the GitHub MCP server accepts the token"].splitlines() if "curl " in line]
+    assert len(download) == 1 and len(preflight) == 1
+    assert download[0].lstrip().startswith("curl -sSfL ")
+    # Four attempts in all: `--retry N` adds N attempts to the first.
+    assert "--retry 3 --retry-delay 5 --retry-all-errors " in download[0]
+    # The preflight only retries what curl treats as transient (it never adds --retry-all-errors:
+    # a refused token must fail at once).
+    assert "--retry 3 " in preflight[0] and "--retry-all-errors" not in preflight[0]
+
+
+def test_a_clock_that_fails_stops_the_start_from_being_tried_again(tmp_path):
+    bin_dir = tmp_path / "clock"
+    bin_dir.mkdir()
+    # The first reading (the step's start) works, the next one fails.
+    (bin_dir / "date").write_text(
+        f'#!/bin/bash\nif [[ -e "{tmp_path}/read-once" ]]; then exit 1; fi\ntouch "{tmp_path}/read-once"\nexec /bin/date "$@"\n', encoding="utf-8"
+    )
+    (bin_dir / "date").chmod(0o755)
+    argv, env, calls = start_command(tmp_path, [refused("1"), STARTED])
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode != 0
+    assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
+    # The failing clock stopped the step before the wait.
+    assert not (tmp_path / "sleeps.txt").exists()
+
+
+def test_a_cancel_during_the_start_request_drops_its_message_and_cleans_up(tmp_path):
+    import signal
+    import time
+
+    argv, env, calls = start_command(tmp_path, [("", "partial CLI output\n", "hang")])
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    hanging = tmp_path / "hanging.pid"
+    try:
+        waited = time.monotonic()
+        while not hanging.exists():
+            assert time.monotonic() - waited < 15 and process.poll() is None
+            time.sleep(0.05)
+        process.send_signal(signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 130
+        # The trap does not read the capture back into the log.
+        assert stderr == "" and "partial CLI output" not in stdout
+        # No ID came back, so there is nothing to cancel.
+        assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
+        pid = int(hanging.read_text(encoding="utf-8"))
+        stopped = time.monotonic()
+        while Path(f"/proc/{pid}").exists():
+            assert time.monotonic() - stopped < 5
+            time.sleep(0.05)
+        assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+    finally:
+        process.kill()
+
+
+def test_cleanup_stops_a_child_whose_pid_was_not_recorded_yet(tmp_path):
+    step = [step for step in action_steps() if step.get("id") == "run"][0]
+    run = step["run"]
+    cleanup = run[run.index("cleanup() {\n") : run.index("trap 'exit 143' TERM\n") + len("trap 'exit 143' TERM\n")]
+    pid_file = tmp_path / "child.pid"
+    # The signal lands after the child started and before `child_pid="$!"`.
+    script = (
+        f"request_file='{tmp_path}/r'\ninteraction_file='{tmp_path}/i'\ninteraction_id=''\nfinished='no'\nchild_pid=''\n"
+        + cleanup
+        + f"/bin/sleep 120 > /dev/null 2>&1 &\necho \"$!\" > '{pid_file}'\nkill -INT $$\nchild_pid=\"$!\"\nwait\n"
+    )
+    try:
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], capture_output=True, text=True, timeout=10)
+
+        assert result.returncode == 130
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        for _ in range(100):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            __import__("time").sleep(0.05)
+        assert not Path(f"/proc/{pid}").exists()
+    finally:
+        if pid_file.exists():
+            subprocess.run(["kill", pid_file.read_text(encoding="utf-8").strip()], capture_output=True)
+
+
+def preflight(tmp_path, statuses, retry_after="1"):
+    """Runs the MCP preflight step against a local server answering `statuses` in turn:
+    (result, the requests it received as (authorization, body))."""
+    import http.server
+    import threading
+
+    seen = []
+    answers = list(statuses)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+            seen.append((self.headers.get("Authorization"), body))
+            status = answers.pop(0) if answers else 200
+            self.send_response(status)
+            if status in (429, 503) and retry_after is not None:
+                self.send_header("Retry-After", retry_after)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    step = [step for step in action_steps() if step.get("name") == "Check the GitHub MCP server accepts the token"][0]
+    env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": "test-token", "GITHUB_MCP_URL": f"http://127.0.0.1:{server.server_port}/"}
+    try:
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=60)
+    finally:
+        server.shutdown()
+    return result, seen
+
+
+@pytest.mark.parametrize("transient", [429, 503])
+def test_the_preflight_tries_a_transient_answer_again(tmp_path, transient):
+    result, seen = preflight(tmp_path, [transient, 200])
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "GitHub MCP initialize: HTTP 200" in result.stdout
+    assert len(seen) == 2
+    # The token and the initialize request travel with every attempt.
+    assert {auth for auth, _ in seen} == {"Bearer test-token"} and seen[0][1] == seen[1][1]
+    assert json.loads(seen[0][1])["method"] == "initialize"
+
+
+@pytest.mark.parametrize("refused", [401, 403, 501])
+def test_the_preflight_does_not_try_a_refusal_again(tmp_path, refused):
+    result, seen = preflight(tmp_path, [refused, 200])
+
+    assert result.returncode == 1
+    assert len(seen) == 1
+    assert f"GitHub MCP initialize: HTTP {refused}" in result.stdout
+    assert "::error::The GitHub MCP server did not accept the token." in result.stdout
+
+
+def test_a_start_that_succeeds_at_once_is_sent_once(tmp_path):
+    result, calls, waits = start_step(tmp_path, [('"run-123"\n', "CLI preview notice\n", 0)])
+
+    assert result.returncode == 0, result.stderr
+    assert calls == ["agent run"] and waits == []
+    assert result.stdout.splitlines() == ["Interaction: run-123"]
+    assert result.stderr == "CLI preview notice\n"
+
+
+@pytest.mark.parametrize("failing_tr", [False, True])
+def test_a_cancel_after_the_start_request_wrote_an_id_cancels_that_run(tmp_path, failing_tr):
+    import signal
+    import time
+
+    argv, env, calls = start_command(tmp_path, [('"late-77"\n', "", "hang")])
+    if failing_tr:
+        # Cleanup reads the late ID with shell builtins, so a failing tool cannot stop it.
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / "tr").write_text("#!/bin/bash\nexit 23\n", encoding="utf-8")
+        (broken / "tr").chmod(0o755)
+        env["PATH"] = f"{broken}:{env['PATH']}"
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    hanging = tmp_path / "hanging.pid"
+    try:
+        waited = time.monotonic()
+        while not hanging.exists():
+            assert time.monotonic() - waited < 15 and process.poll() is None
+            time.sleep(0.05)
+        process.send_signal(signal.SIGINT)
+        process.communicate(timeout=15)
+        assert process.returncode == 130
+        assert calls.read_text(encoding="utf-8").splitlines() == ["agent run", "agent cancel late-77"]
+        assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+    finally:
+        process.kill()
+
+
+def test_cleanup_writes_to_the_log_only_after_deleting_and_cancelling():
+    step = [step for step in action_steps() if step.get("id") == "run"][0]
+    cleanup = step["run"][step["run"].index("cleanup() {\n") : step["run"].index("trap cleanup EXIT\n")]
+    removal = cleanup.index('rm -f "${request_file}" "${interaction_file}" "${start_file:-}" "${start_errors:-}" "${retry_file:-}"')
+    cancel = cleanup.index('if timeout 8 gemini-api agent cancel "${interaction_id}" > /dev/null 2>&1; then')
+    # The only writes to the log say how the cancel went, and nothing reads a capture back.
+    assert [line.strip() for line in cleanup.splitlines() if "echo " in line] == [
+        "echo 'Cancelled the unfinished agent run.'",
+        "echo '::warning::Could not cancel the unfinished agent run; the token ceiling in its request bounds its cost.'",
+    ]
+    assert removal < cancel < cleanup.index("echo 'Cancelled")
+    assert "cat " not in cleanup
+    # Nothing before the cancel writes to the log, whatever the command.
+    before = cleanup[: cleanup.index("if timeout 8 gemini-api agent cancel")]
+    for writer in ("echo", "printf", "cat", ">&2", "tee", "::"):
+        assert writer not in before, writer
+
+
+def test_a_log_that_does_not_drain_cannot_hold_the_step_after_a_cancel(tmp_path):
+    import signal
+    import time
+
+    # The CLI says a lot and returns an ID; the step's stderr is a pipe nobody reads.
+    # Far more than a pipe holds, so that a copy into it blocks.
+    argv, env, calls = start_command(tmp_path, [('"run-77"\n', "x" * 5_000_000, 0)])
+    argv = argv[:-1] + [argv[-1].replace("finished='yes'\n", "/bin/sleep 30 & child_pid=\"$!\"; wait \"$child_pid\"\n")]
+    read_end, write_end = os.pipe()
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=write_end)
+    os.close(write_end)
+    try:
+        # The copy into the full pipe is what is running when the signal lands.
+        waited = time.monotonic()
+        while subprocess.run(["pgrep", "-P", str(process.pid), "-x", "cat"], capture_output=True).returncode != 0:
+            assert time.monotonic() - waited < 15 and process.poll() is None
+            time.sleep(0.05)
+        time.sleep(0.5)
+        assert subprocess.run(["pgrep", "-P", str(process.pid), "-x", "cat"], capture_output=True).returncode == 0
+        sent = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=10) == 130
+        assert time.monotonic() - sent < 5
+        assert calls.read_text(encoding="utf-8").splitlines() == ["agent run", "agent cancel run-77"]
+        assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+    finally:
+        process.kill()
+        os.close(read_end)
+
+
+def test_the_preflight_waits_as_long_as_the_server_asks(tmp_path):
+    import time
+
+    # Longer than curl's own first backoff (one second), so an ignored header shows.
+    started = time.monotonic()
+    result, seen = preflight(tmp_path, [429, 200], retry_after="3")
+
+    assert result.returncode == 0
+    assert len(seen) == 2
+    assert time.monotonic() - started >= 3
+
+
+def test_the_preflight_does_not_wait_past_its_retry_budget(tmp_path):
+    import time
+
+    started = time.monotonic()
+    result, seen = preflight(tmp_path, [429, 200], retry_after="1800")
+
+    assert result.returncode == 1
+    assert len(seen) == 1
+    assert "GitHub MCP initialize: HTTP 429" in result.stdout
+    assert time.monotonic() - started < 30
+
+
+
+@pytest.mark.parametrize("error", ["null", '"rate limited"', "[]", "7"])
+def test_a_refusal_whose_error_is_not_an_object_waits_thirty_seconds(tmp_path, error):
+    result, _, waits = start_step(tmp_path, [("", '{"status_code": 429, "error": %s}' % error, 1), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [30]
+
+
+def test_a_failed_cancel_is_reported_as_such(tmp_path):
+    result, calls, _ = start_step(tmp_path, [('"run-123"\n', RATE_LIMITED % ("19", "19"), 1)], CANCEL_STATUS="23")
+
+    assert result.returncode == 1
+    assert calls == ["agent run", "agent cancel run-123"]
+    assert "::warning::Could not cancel the unfinished agent run" in result.stdout
+    assert "Cancelled the unfinished agent run." not in result.stdout
+
+
+def clock(tmp_path, readings):
+    """A stand-in `date +%s` that gives `readings` in turn, then repeats the last."""
+    bin_dir = tmp_path / "clock"
+    bin_dir.mkdir()
+    values = tmp_path / "readings"
+    values.write_text("\n".join(str(r) for r in readings) + "\n", encoding="utf-8")
+    reads = tmp_path / "reads"
+    (bin_dir / "date").write_text(
+        "#!/bin/bash\n"
+        f'n="$(cat "{reads}" 2> /dev/null || echo 0)"\n'
+        f'echo "$(( n + 1 ))" > "{reads}"\n'
+        f'line="$(sed -n "$(( n + 1 ))p" "{values}")"\n'
+        f'[ -n "$line" ] || line="$(tail -n 1 "{values}")"\n'
+        'echo "$line"\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "date").chmod(0o755)
+    return bin_dir
+
+
+def test_no_start_is_sent_when_the_wait_itself_used_up_the_time(tmp_path):
+    # Start at 1000 with 1500 seconds; 1000 before the wait, 2400 after it: 100 seconds left.
+    argv, env, calls = start_command(tmp_path, [refused("1"), STARTED])
+    env["PATH"] = f"{clock(tmp_path, [1000, 1000, 2400])}:{env['PATH']}"
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 1
+    assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
+    assert "::error::No time is left to start the agent run after waiting for the rate limit." in result.stdout
+
+
+def test_a_stalled_retry_parser_cannot_hold_up_a_cancel(tmp_path):
+    import signal
+    import time
+
+    argv, env, calls = start_command(tmp_path, [refused("19"), STARTED])
+    stall = tmp_path / "stall"
+    stall.mkdir()
+    marker = tmp_path / "parser.pid"
+    (stall / "python3").write_text(f'#!/bin/bash\necho "$$" > "{marker}"\nexec /bin/sleep 60\n', encoding="utf-8")
+    (stall / "python3").chmod(0o755)
+    env["PATH"] = f"{stall}:{env['PATH']}"
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        waited = time.monotonic()
+        while not marker.exists():
+            assert time.monotonic() - waited < 15 and process.poll() is None
+            time.sleep(0.05)
+        time.sleep(0.2)
+        sent = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=10) == 130
+        assert time.monotonic() - sent < 5
+        assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
+        # The step stopped the parser itself.
+        parser_pid = int(marker.read_text(encoding="utf-8"))
+        stopped = time.monotonic()
+        while Path(f"/proc/{parser_pid}").exists():
+            assert time.monotonic() - stopped < 5
+            time.sleep(0.05)
+    finally:
+        process.kill()
+        if marker.exists():
+            subprocess.run(["kill", marker.read_text(encoding="utf-8").strip()], capture_output=True)
+
+
+
+def test_a_clock_that_fails_after_the_wait_stops_the_next_start(tmp_path):
+    bin_dir = tmp_path / "late-clock"
+    bin_dir.mkdir()
+    reads = tmp_path / "late-reads"
+    # Two readings work (the step's start, before the wait); the one after the wait fails.
+    (bin_dir / "date").write_text(
+        "#!/bin/bash\n"
+        f'n="$(cat "{reads}" 2> /dev/null || echo 0)"\n'
+        f'echo "$(( n + 1 ))" > "{reads}"\n'
+        'if (( n >= 2 )); then exit 1; fi\n'
+        'exec /bin/date "$@"\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "date").chmod(0o755)
+    argv, env, calls = start_command(tmp_path, [refused("1"), STARTED])
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode != 0
+    assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
+
+
+@pytest.mark.parametrize(
+    "second, cancelled",
+    [
+        (("", "", 124), False),
+        (("", RATE_LIMITED % ("19", "19"), 2), False),
+        (('"run-123"\n', "", 1), True),
+    ],
+)
+def test_a_later_failure_is_not_retried_on_the_strength_of_an_earlier_refusal(tmp_path, second, cancelled):
+    result, calls, waits = start_step(tmp_path, [refused("1"), second, STARTED])
+
+    assert result.returncode == 1
+    assert waits == [1]
+    assert calls == ["agent run", "agent run"] + (["agent cancel run-123"] if cancelled else [])
+
+
+
+@pytest.mark.parametrize(
+    "top, nested, wait",
+    [
+        ("Please retry in 13s.", "Rate limited.", 13),
+        ("Rate limited.", "Please retry in 11s.", 11),
+    ],
+)
+def test_the_wait_is_read_from_either_message(tmp_path, top, nested, wait):
+    refusal = json.dumps({"error": {"code": "too_many_requests", "message": nested}, "message": top, "status_code": 429})
+    result, _, waits = start_step(tmp_path, [("", refusal, 1), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [wait]
+
+
+def test_a_failing_tr_cannot_keep_the_run_from_being_cancelled(tmp_path):
+    argv, env, calls = start_command(tmp_path, [('"run-123"\n', RATE_LIMITED % ("19", "19"), 1)])
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "tr").write_text("#!/bin/bash\nexit 23\n", encoding="utf-8")
+    (broken / "tr").chmod(0o755)
+    env["PATH"] = f"{broken}:{env['PATH']}"
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 1
+    assert calls.read_text(encoding="utf-8").splitlines() == ["agent run", "agent cancel run-123"]
+    assert not list(tmp_path.glob("agent-request-*")) and not list(tmp_path.glob("agent-start-*"))
