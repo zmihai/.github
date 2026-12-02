@@ -87,7 +87,7 @@ runs:
         mkdir -p "${RUNNER_TEMP}/gemini-api"
         cd "${RUNNER_TEMP}/gemini-api"
         # A failed download (a transient HTTP error from the release host) is tried again.
-        curl -sSfL --connect-timeout 15 --max-time 180 --retry 4 --retry-delay 5 --retry-all-errors -o gemini-api.tar.gz \
+        curl -sSfL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 5 --retry-all-errors -o gemini-api.tar.gz \
           "https://github.com/google-gemini/gemini-api-cli/releases/download/${VERSION}/gemini-api_Linux_x86_64.tar.gz"
         echo "${SHA256}  gemini-api.tar.gz" | sha256sum -c -
         tar xzf gemini-api.tar.gz

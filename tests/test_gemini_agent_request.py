@@ -1382,7 +1382,8 @@ def test_the_downloads_and_the_preflight_try_a_transient_failure_again():
     preflight = [line for line in steps["Check the GitHub MCP server accepts the token"].splitlines() if "curl " in line]
     assert len(download) == 1 and len(preflight) == 1
     assert download[0].lstrip().startswith("curl -sSfL ")
-    assert "--retry 4 --retry-delay 5 --retry-all-errors " in download[0]
+    # Four attempts in all: `--retry N` adds N attempts to the first.
+    assert "--retry 3 --retry-delay 5 --retry-all-errors " in download[0]
     # The preflight only retries what curl treats as transient (it never adds --retry-all-errors:
     # a refused token must fail at once).
     assert "--retry 3 " in preflight[0] and "--retry-all-errors" not in preflight[0]

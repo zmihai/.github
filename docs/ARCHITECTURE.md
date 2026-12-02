@@ -277,7 +277,8 @@ reusable-gemini-dispatch.yml
   still going at `timeout_seconds`, or when the job is cancelled, is cancelled at Google by
   the step's exit trap. Only a terminal status counts as finished; an unreadable poll is
   retried until the deadline.
-- **Transient failures before the run.** The CLI download retries any failure, and the MCP
+- **Transient failures before the run.** The CLI download tries up to four times, five
+  seconds apart, whatever the failure, and the MCP
   preflight retries what curl treats as transient (a timeout, HTTP 408, 429, 500 and the
   5xx gateway errors, after any `Retry-After` that fits in a minute of retries; never a
   refused token). A start request the API refuses for its
