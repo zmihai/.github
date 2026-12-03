@@ -1,0 +1,51 @@
+name: 'Compare Dependency Audits'
+description: "Passes a failed head audit only when every finding it names is also in its base's audit."
+
+inputs:
+  tool:
+    description: 'The audit that wrote the reports: npm, pip-audit, composer or trivy'
+    required: true
+  head:
+    description: "Path of the head's JSON report"
+    required: true
+  head-status:
+    description: "Path of a file holding the head audit's exit status, which decides first"
+    required: true
+  base:
+    description: "Path of the base's JSON report; empty when there is no base, and every finding then counts as new"
+    required: false
+    default: ''
+  base-status:
+    description: "Path of a file holding the base audit's exit status; without it the base is not used"
+    required: false
+    default: ''
+  head-dir:
+    description: "The head's scanned directory (Composer's audit settings are read from it)"
+    required: false
+    default: '.'
+  base-dir:
+    description: "The base's scanned directory; without it the base is not used"
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Compare the audits'
+      shell: 'bash'
+      env:
+        ACTION_PATH: '${{ github.action_path }}'
+        TOOL: '${{ inputs.tool }}'
+        HEAD_REPORT: '${{ inputs.head }}'
+        HEAD_STATUS: '${{ inputs.head-status }}'
+        BASE_REPORT: '${{ inputs.base }}'
+        HEAD_DIR: '${{ inputs.head-dir }}'
+        BASE_DIR: '${{ inputs.base-dir }}'
+        BASE_STATUS: '${{ inputs.base-status }}'
+      run: |-
+        # `--option=value`, so that a value starting with `-` stays a value.
+        python3 -I "${ACTION_PATH}/compare_advisories.py" \
+          --tool="${TOOL}" \
+          --head="${HEAD_REPORT}" --head-status="${HEAD_STATUS}" \
+          --base="${BASE_REPORT}" --base-status="${BASE_STATUS}" \
+          --head-dir="${HEAD_DIR}" --base-dir="${BASE_DIR}"

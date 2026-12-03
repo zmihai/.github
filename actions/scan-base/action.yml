@@ -1,0 +1,68 @@
+name: 'Find the Pull Request Base'
+description: "Finds a pull request's base commit, for a scan that audits the base the way it audits the head."
+
+inputs:
+  working-directory:
+    description: 'The directory the scan reads, relative to the repository root'
+    required: false
+    default: '.'
+
+outputs:
+  sha:
+    description: "The pull request's base commit (40 hex digits); empty when the run has no usable base"
+    value: '${{ steps.check.outputs.sha }}'
+
+runs:
+  using: 'composite'
+  steps:
+    # A pull request run carries the base in its payload; a comment on a pull request names
+    # the pull request, whose base is read from the API. Any other run (a push, a schedule,
+    # a manual run) has no base and the scan stays strict.
+    - name: 'Find the pull request base'
+      id: 'find'
+      uses: actions/github-script@v8.0.0
+      with:
+        result-encoding: 'string'
+        script: |
+          const pullRequest = context.payload.pull_request;
+          if (pullRequest) return pullRequest.base.sha;
+          const issue = context.payload.issue;
+          if (issue && issue.pull_request) {
+            try {
+              const { data } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: issue.number,
+              });
+              return data.base.sha;
+            } catch (error) {
+              core.warning(`Could not read the pull request base (${error.message}); every finding counts as new.`);
+            }
+          }
+          return '';
+
+    # The scan checks the base out where the head was, with actions/checkout, once the head's
+    # audit is done: the base is then audited exactly as a strict scan of the base would be.
+    - name: 'Check the base and the working directory'
+      id: 'check'
+      shell: 'bash'
+      env:
+        BASE_SHA: '${{ steps.find.outputs.result }}'
+        WORKING_DIRECTORY: '${{ inputs.working-directory }}'
+      run: |-
+        if [[ -z "${BASE_SHA}" ]]; then
+          echo 'sha=' >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+          echo '::warning::The pull request base is not a commit SHA; every finding counts as new.'
+          echo 'sha=' >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        # The base steps take the working directory as a path under the workspace.
+        if [[ "${WORKING_DIRECTORY}" == *$'\n'* || "${WORKING_DIRECTORY}" == *$'\r'* || "${WORKING_DIRECTORY}" == /* ]]; then
+          echo '::warning::The working directory is absolute or holds a line break; every finding counts as new.'
+          echo 'sha=' >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        echo "sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"

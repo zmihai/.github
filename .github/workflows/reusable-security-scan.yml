@@ -37,6 +37,17 @@ on:
         required: false
         type: string
 
+      fail-on:
+        description: >-
+          Which dependency findings fail the scan: 'all' (the default) or 'new'. With 'new', a
+          pull request run also audits the pull request's base and fails only for findings
+          the base does not have; the others are reported as warnings. Runs without a pull
+          request base (a push, a schedule) stay strict. Empty reads the repository
+          variable SECURITY_SCAN_FAIL_ON, then 'all'. Any value other than 'new' is strict.
+        required: false
+        type: string
+        default: ''
+
     outputs:
       outcome:
         description: 'The overall security scan outcome'
@@ -96,6 +107,9 @@ jobs:
     if: ${{ !failure() && !cancelled() && inputs.scan-dependencies && inputs.language == 'javascript' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -113,13 +127,168 @@ jobs:
           install-dependencies: 'false'
 
       - name: Run npm audit
+        if: ${{ env.SCAN_FAIL_ON != 'new' }}
         run: npm audit --audit-level=moderate
+
+      - name: Find the pull request base
+        id: base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/scan-base
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      # The head first; its scope and report are kept in RUNNER_TEMP, out of the checkout.
+      - name: Run npm audit on the head
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/head-settings"
+          # Where npm finds the project (it looks upwards) and the nearest package.json (which
+          # decides the workspace it audits), relative to the repository's root: the base is
+          # compared only when both are the same as on the head.
+          npm_scope() {
+            local root dir
+            root="$(realpath "${GITHUB_WORKSPACE}")" || return 1
+            dir="$(realpath .)" || return 1
+            prefix="$(npm prefix)" || return 1
+            relative="$(realpath --relative-to="${root}" "${prefix}")" || return 1
+            printf 'prefix=%s\n' "${relative}"
+            while [ ! -f "${dir}/package.json" ] && [ "${dir}" != "${root}" ] && [ "${dir}" != / ]; do
+              dir="$(dirname "${dir}")"
+            done
+            if [ -f "${dir}/package.json" ]; then
+              relative="$(realpath --relative-to="${root}" "${dir}")" || return 1
+              printf 'manifest=%s\n' "${relative}"
+            else
+              printf 'manifest=none\n'
+            fi
+          }
+          npm_scope > "${RUNNER_TEMP}/scope-head" || rm -f "${RUNNER_TEMP}/scope-head"
+          # setup-node asks npm for its cache directory from the workspace root (whatever the
+          # working directory) and saves that directory at the end of the job; one inside the
+          # workspace goes with the base checkout, and is put back (empty) after the comparison
+          # so that the save does not fail.
+          (cd -- "${GITHUB_WORKSPACE}" && npm config get cache) > "${RUNNER_TEMP}/npm-cache-path" 2> /dev/null \
+            || rm -f "${RUNNER_TEMP}/npm-cache-path"
+          status=0
+          # The strict threshold, set here so that a project .npmrc cannot change the status.
+          npm audit --json --audit-level=moderate > "${RUNNER_TEMP}/audit-head.json" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-head.status"
+
+      # The base, checked out where the head was, as a strict scan of the base would see it:
+      # every path, link and setting then means for the base what it means for the head.
+      # Nothing after the comparison reads the head's tree.
+      - name: Check out the base
+        id: base-checkout
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base.outputs.sha != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+
+      - name: Run npm audit on the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base-checkout.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SCAN_DIRECTORY: ${{ inputs.working-directory || '.' }}
+        run: |
+          # Anything the checkout left that the base does not track (a directory it could not
+          # remove, for one) is not what a strict scan of the base would read: no base.
+          if ! leftovers="$(git status --porcelain --ignored --untracked-files=all)" || [ -n "${leftovers}" ]; then
+            echo '::warning::The base checkout left files the base does not track; every finding counts as new.'
+            exit 0
+          fi
+          # Nor inside a submodule's directory, which a fresh checkout of the base leaves empty.
+          if ! git ls-files -s -z > "${RUNNER_TEMP}/base-files"; then
+            echo '::warning::The base checkout could not be listed; every finding counts as new.'
+            exit 0
+          fi
+          while IFS= read -r -d '' entry; do
+            case "${entry}" in
+              '160000 '*) ;;
+              *) continue ;;
+            esac
+            link="./${entry#*$'\t'}"
+            # (git status above reports a submodule path that is missing, a link or a file.)
+            if ! remains="$(find "${link}" -mindepth 1 -print -quit 2> /dev/null)" || [ -n "${remains}" ]; then
+              echo '::warning::The base checkout left files in a submodule directory; every finding counts as new.'
+              exit 0
+            fi
+          done < "${RUNNER_TEMP}/base-files"
+          if [ ! -d "./${SCAN_DIRECTORY}" ]; then
+            echo 'The base has no such working directory; every finding counts as new.'
+            exit 0
+          fi
+          if ! cd -P "./${SCAN_DIRECTORY}"; then
+            echo '::warning::The base working directory cannot be entered; every finding counts as new.'
+            exit 0
+          fi
+          # Where npm finds the project (it looks upwards) and the nearest package.json (which
+          # decides the workspace it audits), relative to the repository's root: the base is
+          # compared only when both are the same as on the head.
+          npm_scope() {
+            local root dir
+            root="$(realpath "${GITHUB_WORKSPACE}")" || return 1
+            dir="$(realpath .)" || return 1
+            prefix="$(npm prefix)" || return 1
+            relative="$(realpath --relative-to="${root}" "${prefix}")" || return 1
+            printf 'prefix=%s\n' "${relative}"
+            while [ ! -f "${dir}/package.json" ] && [ "${dir}" != "${root}" ] && [ "${dir}" != / ]; do
+              dir="$(dirname "${dir}")"
+            done
+            if [ -f "${dir}/package.json" ]; then
+              relative="$(realpath --relative-to="${root}" "${dir}")" || return 1
+              printf 'manifest=%s\n' "${relative}"
+            else
+              printf 'manifest=none\n'
+            fi
+          }
+          # A head whose scope could not be read has no scope-head, and cmp then fails.
+          if ! npm_scope > "${RUNNER_TEMP}/scope-base" || ! cmp -s "${RUNNER_TEMP}/scope-head" "${RUNNER_TEMP}/scope-base"; then
+            echo '::warning::npm finds the project at another place in the base; every finding counts as new.'
+            exit 0
+          fi
+          status=0
+          # A cache of its own: npm can answer from advisory data the head's audit cached.
+          npm audit --json --audit-level=moderate --cache="${RUNNER_TEMP}/npm-cache-base" > "${RUNNER_TEMP}/audit-base.json" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-base.status"
+
+      - name: Compare with the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/compare-advisories
+        with:
+          tool: 'npm'
+          head: ${{ runner.temp }}/audit-head.json
+          head-status: ${{ runner.temp }}/audit-head.status
+          head-dir: ${{ runner.temp }}/head-settings
+          base-dir: ${{ github.workspace }}/${{ inputs.working-directory }}
+          base-status: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.status', runner.temp) || '' }}
+          base: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.json', runner.temp) || '' }}
+
+      # setup-node's post step saves the cache directory it found before the checkout, and
+      # fails when it is gone: one inside the workspace is created again, empty.
+      - name: Put npm's cache directory back for setup-node
+        if: ${{ always() && env.SCAN_FAIL_ON == 'new' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ -s "${RUNNER_TEMP}/npm-cache-path" ]; then
+            cache="$(head -n 1 "${RUNNER_TEMP}/npm-cache-path")"
+            case "$(realpath -m -- "${cache}")/" in
+              "$(realpath -- "${GITHUB_WORKSPACE}")"/*)
+                if [ ! -e "${cache}" ]; then
+                  mkdir -p -- "${cache}" || true
+                fi
+                ;;
+            esac
+          fi
 
   dependency-scan-python:
     needs: resolve-ref
     if: ${{ !failure() && !cancelled() && inputs.scan-dependencies && inputs.language == 'python' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -137,6 +306,7 @@ jobs:
           install-dependencies: 'false'
 
       - name: Run pip audit
+        if: ${{ env.SCAN_FAIL_ON != 'new' }}
         run: |
           pip install pip-audit
           shopt -s nullglob
@@ -166,11 +336,226 @@ jobs:
             exit 1
           fi
 
+      - name: Find the pull request base
+        id: base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/scan-base
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      # The head first; its scope and report are kept in RUNNER_TEMP, out of the checkout.
+      - name: Run pip audit on the head
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/head-settings"
+          pip install pip-audit
+          # The base is compared only with the same uv files as the head (below), so the
+          # head decides whether uv is needed.
+          if [ -f uv.lock ]; then
+            pip install uv
+          fi
+          audit_tree() {
+            (
+              shopt -s nullglob
+              if [ -f uv.lock ]; then
+                # Written only inside the workspace and never through a link, so that nothing
+                # it writes outlives the base checkout (which restores the workspace).
+                case "$(realpath .)/" in
+                  "$(realpath "${GITHUB_WORKSPACE}")"/*) ;;
+                  *) echo '::warning::The working directory is outside the workspace; the uv.lock export is not written.'; exit 2 ;;
+                esac
+                if [ -L requirements-uv-lock.txt ]; then
+                  echo '::warning::requirements-uv-lock.txt is a symbolic link; the uv.lock export is not written.'
+                  exit 2
+                fi
+                uv export --frozen --no-emit-project --no-hashes \
+                  --format requirements-txt -o requirements-uv-lock.txt || exit 2
+              fi
+              req_args=()
+              for f in requirements*.txt requirements/*.txt; do
+                req_args+=(-r "$f")
+              done
+              if [ ${#req_args[@]} -eq 0 ]; then
+                echo "No requirements file found (looked for requirements.txt, requirements*.txt, requirements/*.txt, uv.lock)." >&2
+                exit 2
+              fi
+              # The base audit gets caches of its own (second argument).
+              cache_args=()
+              if [ -n "${2:-}" ]; then
+                cache_args=(--cache-dir "$2/pip-audit")
+                # pip-audit resolves through pip, which has a cache of its own.
+                export PIP_CACHE_DIR="$2/pip"
+              fi
+              pip-audit -f json -o "$1" "${cache_args[@]}" "${req_args[@]}"
+            )
+          }
+          # uv looks upwards for a workspace: the uv.lock and pyproject.toml files between the
+          # repository's root and the working directory must be the same on both sides.
+          project_files() {
+            local dir root
+            # uv runs only for a uv.lock in the working directory; without one, other
+            # pyproject.toml files (tool settings) change nothing the audit reads.
+            if [ ! -f uv.lock ]; then
+              echo 'no uv.lock'
+              return 0
+            fi
+            root="$(realpath "${GITHUB_WORKSPACE}")" || return 1
+            dir="$(realpath .)" || return 1
+            while true; do
+              for file in uv.lock pyproject.toml; do
+                if [ -f "${dir}/${file}" ]; then
+                  realpath --relative-to="${root}" "${dir}/${file}" || return 1
+                fi
+              done
+              if [ "${dir}" = "${root}" ] || [ "${dir}" = / ]; then
+                break
+              fi
+              dir="$(dirname "${dir}")"
+            done
+            echo end
+          }
+          project_files > "${RUNNER_TEMP}/scope-head" || rm -f "${RUNNER_TEMP}/scope-head"
+          status=0
+          audit_tree "${RUNNER_TEMP}/audit-head.json" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-head.status"
+
+      # The base, checked out where the head was, as a strict scan of the base would see it:
+      # every path, link and setting then means for the base what it means for the head.
+      # Nothing after the comparison reads the head's tree.
+      - name: Check out the base
+        id: base-checkout
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base.outputs.sha != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+
+      - name: Run pip audit on the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base-checkout.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SCAN_DIRECTORY: ${{ inputs.working-directory || '.' }}
+        run: |
+          # Anything the checkout left that the base does not track (a directory it could not
+          # remove, for one) is not what a strict scan of the base would read: no base.
+          if ! leftovers="$(git status --porcelain --ignored --untracked-files=all)" || [ -n "${leftovers}" ]; then
+            echo '::warning::The base checkout left files the base does not track; every finding counts as new.'
+            exit 0
+          fi
+          # Nor inside a submodule's directory, which a fresh checkout of the base leaves empty.
+          if ! git ls-files -s -z > "${RUNNER_TEMP}/base-files"; then
+            echo '::warning::The base checkout could not be listed; every finding counts as new.'
+            exit 0
+          fi
+          while IFS= read -r -d '' entry; do
+            case "${entry}" in
+              '160000 '*) ;;
+              *) continue ;;
+            esac
+            link="./${entry#*$'\t'}"
+            # (git status above reports a submodule path that is missing, a link or a file.)
+            if ! remains="$(find "${link}" -mindepth 1 -print -quit 2> /dev/null)" || [ -n "${remains}" ]; then
+              echo '::warning::The base checkout left files in a submodule directory; every finding counts as new.'
+              exit 0
+            fi
+          done < "${RUNNER_TEMP}/base-files"
+          if [ ! -d "./${SCAN_DIRECTORY}" ]; then
+            echo 'The base has no such working directory; every finding counts as new.'
+            exit 0
+          fi
+          if ! cd -P "./${SCAN_DIRECTORY}"; then
+            echo '::warning::The base working directory cannot be entered; every finding counts as new.'
+            exit 0
+          fi
+          audit_tree() {
+            (
+              shopt -s nullglob
+              if [ -f uv.lock ]; then
+                # Written only inside the workspace and never through a link, so that nothing
+                # it writes outlives the base checkout (which restores the workspace).
+                case "$(realpath .)/" in
+                  "$(realpath "${GITHUB_WORKSPACE}")"/*) ;;
+                  *) echo '::warning::The working directory is outside the workspace; the uv.lock export is not written.'; exit 2 ;;
+                esac
+                if [ -L requirements-uv-lock.txt ]; then
+                  echo '::warning::requirements-uv-lock.txt is a symbolic link; the uv.lock export is not written.'
+                  exit 2
+                fi
+                uv export --frozen --no-emit-project --no-hashes \
+                  --format requirements-txt -o requirements-uv-lock.txt || exit 2
+              fi
+              req_args=()
+              for f in requirements*.txt requirements/*.txt; do
+                req_args+=(-r "$f")
+              done
+              if [ ${#req_args[@]} -eq 0 ]; then
+                echo "No requirements file found (looked for requirements.txt, requirements*.txt, requirements/*.txt, uv.lock)." >&2
+                exit 2
+              fi
+              # The base audit gets caches of its own (second argument).
+              cache_args=()
+              if [ -n "${2:-}" ]; then
+                cache_args=(--cache-dir "$2/pip-audit")
+                # pip-audit resolves through pip, which has a cache of its own.
+                export PIP_CACHE_DIR="$2/pip"
+              fi
+              pip-audit -f json -o "$1" "${cache_args[@]}" "${req_args[@]}"
+            )
+          }
+          # uv looks upwards for a workspace: the uv.lock and pyproject.toml files between the
+          # repository's root and the working directory must be the same on both sides.
+          project_files() {
+            local dir root
+            # uv runs only for a uv.lock in the working directory; without one, other
+            # pyproject.toml files (tool settings) change nothing the audit reads.
+            if [ ! -f uv.lock ]; then
+              echo 'no uv.lock'
+              return 0
+            fi
+            root="$(realpath "${GITHUB_WORKSPACE}")" || return 1
+            dir="$(realpath .)" || return 1
+            while true; do
+              for file in uv.lock pyproject.toml; do
+                if [ -f "${dir}/${file}" ]; then
+                  realpath --relative-to="${root}" "${dir}/${file}" || return 1
+                fi
+              done
+              if [ "${dir}" = "${root}" ] || [ "${dir}" = / ]; then
+                break
+              fi
+              dir="$(dirname "${dir}")"
+            done
+            echo end
+          }
+          # A head whose scope could not be read has no scope-head, and cmp then fails.
+          if ! project_files > "${RUNNER_TEMP}/scope-base" || ! cmp -s "${RUNNER_TEMP}/scope-head" "${RUNNER_TEMP}/scope-base"; then
+            echo '::warning::The base has other uv project files above the working directory; every finding counts as new.'
+            exit 0
+          fi
+          status=0
+          audit_tree "${RUNNER_TEMP}/audit-base.json" "${RUNNER_TEMP}/pip-audit-cache-base" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-base.status"
+
+      - name: Compare with the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/compare-advisories
+        with:
+          tool: 'pip-audit'
+          head: ${{ runner.temp }}/audit-head.json
+          head-status: ${{ runner.temp }}/audit-head.status
+          head-dir: ${{ runner.temp }}/head-settings
+          base-dir: ${{ github.workspace }}/${{ inputs.working-directory }}
+          base-status: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.status', runner.temp) || '' }}
+          base: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.json', runner.temp) || '' }}
+
   dependency-scan-php:
     needs: resolve-ref
     if: ${{ !failure() && !cancelled() && inputs.scan-dependencies && inputs.language == 'php' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -188,13 +573,105 @@ jobs:
           install-dependencies: 'false'
 
       - name: Run composer audit
+        if: ${{ env.SCAN_FAIL_ON != 'new' }}
         run: composer audit --locked
+
+      - name: Find the pull request base
+        id: base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/scan-base
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      # The head first; its report and its composer.json (whose audit settings the comparison
+      # reads) are kept in RUNNER_TEMP, out of the checkout.
+      - name: Run composer audit on the head
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/head-settings"
+          if [ -e composer.json ]; then
+            cp composer.json "${RUNNER_TEMP}/head-settings/composer.json"
+          fi
+          status=0
+          composer audit --locked --format=json > "${RUNNER_TEMP}/audit-head.json" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-head.status"
+
+      # The base, checked out where the head was, as a strict scan of the base would see it:
+      # every path, link and setting then means for the base what it means for the head.
+      # Nothing after the comparison reads the head's tree.
+      - name: Check out the base
+        id: base-checkout
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base.outputs.sha != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+
+      - name: Run composer audit on the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base-checkout.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SCAN_DIRECTORY: ${{ inputs.working-directory || '.' }}
+        run: |
+          # Anything the checkout left that the base does not track (a directory it could not
+          # remove, for one) is not what a strict scan of the base would read: no base.
+          if ! leftovers="$(git status --porcelain --ignored --untracked-files=all)" || [ -n "${leftovers}" ]; then
+            echo '::warning::The base checkout left files the base does not track; every finding counts as new.'
+            exit 0
+          fi
+          # Nor inside a submodule's directory, which a fresh checkout of the base leaves empty.
+          if ! git ls-files -s -z > "${RUNNER_TEMP}/base-files"; then
+            echo '::warning::The base checkout could not be listed; every finding counts as new.'
+            exit 0
+          fi
+          while IFS= read -r -d '' entry; do
+            case "${entry}" in
+              '160000 '*) ;;
+              *) continue ;;
+            esac
+            link="./${entry#*$'\t'}"
+            # (git status above reports a submodule path that is missing, a link or a file.)
+            if ! remains="$(find "${link}" -mindepth 1 -print -quit 2> /dev/null)" || [ -n "${remains}" ]; then
+              echo '::warning::The base checkout left files in a submodule directory; every finding counts as new.'
+              exit 0
+            fi
+          done < "${RUNNER_TEMP}/base-files"
+          if [ ! -d "./${SCAN_DIRECTORY}" ]; then
+            echo 'The base has no such working directory; every finding counts as new.'
+            exit 0
+          fi
+          if ! cd -P "./${SCAN_DIRECTORY}"; then
+            echo '::warning::The base working directory cannot be entered; every finding counts as new.'
+            exit 0
+          fi
+          status=0
+          # No cache and no plugins: nothing the head's run cached answers for the base, and
+          # no code from the base tree runs. `--no-cache` leaves a project's own cache-*-dir
+          # settings in force; the environment variables outrank them.
+          COMPOSER_CACHE_REPO_DIR=/dev/null COMPOSER_CACHE_FILES_DIR=/dev/null COMPOSER_CACHE_VCS_DIR=/dev/null \
+            composer audit --locked --format=json --no-cache --no-plugins > "${RUNNER_TEMP}/audit-base.json" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-base.status"
+
+      - name: Compare with the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/compare-advisories
+        with:
+          tool: 'composer'
+          head: ${{ runner.temp }}/audit-head.json
+          head-status: ${{ runner.temp }}/audit-head.status
+          head-dir: ${{ runner.temp }}/head-settings
+          base-dir: ${{ github.workspace }}/${{ inputs.working-directory }}
+          base-status: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.status', runner.temp) || '' }}
+          base: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.json', runner.temp) || '' }}
 
   dependency-scan-java:
     needs: resolve-ref
     if: ${{ !failure() && !cancelled() && inputs.scan-dependencies && inputs.language == 'java' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6.0.2
@@ -202,6 +679,7 @@ jobs:
           ref: ${{ inputs.ref || needs.resolve-ref.outputs.ref }}
 
       - name: Run Trivy filesystem scan
+        if: ${{ env.SCAN_FAIL_ON != 'new' }}
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: 'fs'
@@ -209,6 +687,174 @@ jobs:
           scanners: 'vuln'
           severity: 'MEDIUM,HIGH,CRITICAL'
           exit-code: '1'
+
+      - name: Find the pull request base
+        id: base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/scan-base
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      # The strict scan keeps Trivy's database in .cache/trivy at the repository's root, and
+      # so does the head's scan here (the same cache); a head that brings anything there, or
+      # a .cache that is not a directory, counts as failed (it could supply the database).
+      - name: Check the head's Trivy cache path
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          cache="${GITHUB_WORKSPACE}/.cache"
+          if [ -L "${cache}" ] || { [ -e "${cache}" ] && [ ! -d "${cache}" ]; } \
+              || [ -e "${cache}/trivy" ] || [ -L "${cache}/trivy" ]; then
+            echo '::warning::The head has a .cache/trivy entry (or a .cache that is not a directory), where the strict scan keeps its Trivy database; the head counts as failed.'
+            touch "${RUNNER_TEMP}/head-trivy-cache-blocked"
+          fi
+
+      # The strict scan, written as JSON; its outcome is the head audit's status.
+      - name: Run Trivy on the head
+        id: trivy-head
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: ${{ inputs.working-directory }}
+          scanners: 'vuln'
+          severity: 'MEDIUM,HIGH,CRITICAL'
+          format: 'json'
+          output: ${{ runner.temp }}/audit-head.json
+          exit-code: '1'
+
+      - name: Record the head scan's status
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        env:
+          HEAD_OUTCOME: ${{ steps.trivy-head.outcome }}
+        run: |
+          status=1
+          if [ "${HEAD_OUTCOME}" = 'success' ]; then status=0; fi
+          if [ -e "${RUNNER_TEMP}/head-trivy-cache-blocked" ]; then
+            # Without a report, no finding of the base can clear the failure.
+            rm -f -- "${RUNNER_TEMP}/audit-head.json"
+            status=1
+          elif [ -d "${GITHUB_WORKSPACE}/.cache/trivy" ]; then
+            # The database the head's scan used, out of the checkout for the base's scan.
+            mv -- "${GITHUB_WORKSPACE}/.cache/trivy" "${RUNNER_TEMP}/trivy-cache" || true
+          fi
+          echo "${status}" > "${RUNNER_TEMP}/audit-head.status"
+          # trivy.yaml at the root also picks the database (its db settings): the base's scan
+          # uses the head's database, so the base is compared only with the same trivy.yaml.
+          mkdir -p "${RUNNER_TEMP}/head-settings"
+          if [ -e "${GITHUB_WORKSPACE}/trivy.yaml" ] || [ -L "${GITHUB_WORKSPACE}/trivy.yaml" ]; then
+            cp -- "${GITHUB_WORKSPACE}/trivy.yaml" "${RUNNER_TEMP}/head-settings/trivy.yaml" \
+              || echo 'unreadable' > "${RUNNER_TEMP}/head-settings/trivy.yaml.unreadable"
+          fi
+
+      # The base, checked out where the head was, as a strict scan of the base would see it:
+      # every path, link and setting then means for the base what it means for the head.
+      # Nothing after the comparison reads the head's tree.
+      - name: Check out the base
+        id: base-checkout
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base.outputs.sha != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+
+      # The Trivy the head's step installed, from the repository's root on the same scan-ref,
+      # with the database the head's scan fetched (kept in RUNNER_TEMP, out of the checkout).
+      - name: Run Trivy on the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' && steps.base-checkout.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SCAN_DIRECTORY: ${{ inputs.working-directory || '.' }}
+        run: |
+          # Anything the checkout left that the base does not track (a directory it could not
+          # remove, for one) is not what a strict scan of the base would read: no base.
+          if ! leftovers="$(git status --porcelain --ignored --untracked-files=all)" || [ -n "${leftovers}" ]; then
+            echo '::warning::The base checkout left files the base does not track; every finding counts as new.'
+            exit 0
+          fi
+          # Nor inside a submodule's directory, which a fresh checkout of the base leaves empty.
+          if ! git ls-files -s -z > "${RUNNER_TEMP}/base-files"; then
+            echo '::warning::The base checkout could not be listed; every finding counts as new.'
+            exit 0
+          fi
+          while IFS= read -r -d '' entry; do
+            case "${entry}" in
+              '160000 '*) ;;
+              *) continue ;;
+            esac
+            link="./${entry#*$'\t'}"
+            # (git status above reports a submodule path that is missing, a link or a file.)
+            if ! remains="$(find "${link}" -mindepth 1 -print -quit 2> /dev/null)" || [ -n "${remains}" ]; then
+              echo '::warning::The base checkout left files in a submodule directory; every finding counts as new.'
+              exit 0
+            fi
+          done < "${RUNNER_TEMP}/base-files"
+          if [ ! -d "./${SCAN_DIRECTORY}" ]; then
+            echo 'The base has no such working directory; every finding counts as new.'
+            exit 0
+          fi
+          # trivy-action removes this file before its scan and writes its own settings there;
+          # a strict scan of the base never reads the base's copy, so neither does this one.
+          if ! rm -f -- "${GITHUB_WORKSPACE}/trivy_envs.txt"; then
+            echo '::warning::The base has a trivy_envs.txt that cannot be removed; every finding counts as new.'
+            exit 0
+          fi
+          # setup-trivy removes a top-level trivy directory when it installs Trivy (on a cache
+          # miss only), so a strict scan of a base that has one may or may not read it.
+          if [ -e "${GITHUB_WORKSPACE}/trivy" ] || [ -L "${GITHUB_WORKSPACE}/trivy" ]; then
+            echo '::warning::The base has a top-level trivy entry, which the strict scan may remove before scanning; every finding counts as new.'
+            exit 0
+          fi
+          # The strict scan of the base keeps its database in .cache/trivy, as the head's rule.
+          cache="${GITHUB_WORKSPACE}/.cache"
+          if [ -L "${cache}" ] || { [ -e "${cache}" ] && [ ! -d "${cache}" ]; } \
+              || [ -e "${cache}/trivy" ] || [ -L "${cache}/trivy" ]; then
+            echo '::warning::The base has a .cache/trivy entry (or a .cache that is not a directory), where the strict scan keeps its Trivy database; every finding counts as new.'
+            exit 0
+          fi
+          # The database is the head's, so the trivy.yaml that picks it must be the same.
+          head_config="${RUNNER_TEMP}/head-settings/trivy.yaml"
+          base_config="${GITHUB_WORKSPACE}/trivy.yaml"
+          same_config=yes
+          if [ -e "${head_config}.unreadable" ]; then
+            same_config=no
+          elif [ -e "${head_config}" ] || [ -e "${base_config}" ] || [ -L "${base_config}" ]; then
+            cmp -s -- "${head_config}" "${base_config}" || same_config=no
+          fi
+          if [ "${same_config}" != yes ]; then
+            echo '::warning::The base has another trivy.yaml than the head; every finding counts as new.'
+            exit 0
+          fi
+          status=0
+          trivy fs --scanners vuln --severity MEDIUM,HIGH,CRITICAL --format json \
+            --output "${RUNNER_TEMP}/audit-base.json" --exit-code 1 \
+            --cache-dir "${RUNNER_TEMP}/trivy-cache" --skip-db-update --skip-java-db-update \
+            -- "${SCAN_DIRECTORY}" || status=$?
+          echo "${status}" > "${RUNNER_TEMP}/audit-base.status"
+
+      - name: Compare with the base
+        if: ${{ env.SCAN_FAIL_ON == 'new' }}
+        uses: $/actions/compare-advisories
+        with:
+          tool: 'trivy'
+          head: ${{ runner.temp }}/audit-head.json
+          head-status: ${{ runner.temp }}/audit-head.status
+          head-dir: ${{ runner.temp }}/head-settings
+          base-dir: ${{ github.workspace }}/${{ inputs.working-directory }}
+          base-status: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.status', runner.temp) || '' }}
+          base: ${{ steps.base-checkout.outcome == 'success' && format('{0}/audit-base.json', runner.temp) || '' }}
+
+      # The database back where the strict scan keeps it, for trivy-action's cache to save.
+      - name: Put the Trivy database back for its cache
+        if: ${{ always() && env.SCAN_FAIL_ON == 'new' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          cache="${GITHUB_WORKSPACE}/.cache"
+          if [ -d "${RUNNER_TEMP}/trivy-cache" ] && [ ! -L "${cache}" ] && { [ ! -e "${cache}" ] || [ -d "${cache}" ]; } \
+              && [ ! -e "${cache}/trivy" ]; then
+            mkdir -p -- "${cache}" && mv -- "${RUNNER_TEMP}/trivy-cache" "${cache}/trivy" || true
+          fi
 
   dependency-scan-unsupported:
     if: ${{ inputs.scan-dependencies && inputs.language != 'javascript' && inputs.language != 'python' && inputs.language != 'php' && inputs.language != 'java' }}
