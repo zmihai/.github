@@ -420,14 +420,105 @@ did not run).
 
 - **Dependency scan** (`scan-dependencies`, default true), per language:
   - js → `npm audit --audit-level=moderate`
-  - python → `pip-audit` over `requirements*.txt` only (never installs/builds; fails if no
-    requirements file is present, with guidance to export a lockfile)
+  - python → `pip-audit` over `requirements*.txt`, `requirements/*.txt` and a `uv.lock`
+    exported with `uv export --frozen` (never installs the project; fails if none of these
+    is present, with guidance to export a lockfile)
   - php → `composer audit --locked`
   - java → **Trivy** filesystem scan (`scanners: vuln`, `severity: MEDIUM,HIGH,CRITICAL`,
-    `exit-code: 1`). Trivy reads `pom.xml`, built JAR/WAR/etc., and committed Gradle/SBT
-    lockfiles; a Gradle project with only `build.gradle` and no lockfile may not be fully
+    `exit-code: 1`). Trivy's filesystem scan reads `pom.xml` and committed Gradle/SBT
+    lockfiles (not built JAR/WAR artifacts); a Gradle project with only `build.gradle` and no lockfile may not be fully
     assessed.
   - unsupported language → `dependency-scan-unsupported` fails.
+- **New findings only** (opt-in, `fail-on: new` or `vars.SECURITY_SCAN_FAIL_ON == 'new'`;
+  each dependency job reads `inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all'` into
+  `SCAN_FAIL_ON`; Actions compares strings without case, so `NEW` is `new` too). The strict
+  step above is unchanged and runs whenever `SCAN_FAIL_ON` is not `new`. In `new` mode the
+  job runs the strict audit command as JSON on the head (npm with the explicit
+  `--audit-level=moderate`, pip-audit including the `uv.lock` export, composer, Trivy through
+  the same action with `exit-code: 1` and `continue-on-error`) and records its exit status.
+  `actions/scan-base` finds the base (the `pull_request` payload, as of the event, or
+  `pulls.get` for a comment on a pull request, as of the scan) and gives its SHA only when
+  it is 40 lowercase hex digits and the working directory is relative with no line break.
+  What the head step needs later (its report and status, npm's and uv's project scope,
+  Composer's `composer.json`, Trivy's database, which the head's scan keeps where the
+  strict scan does, in `.cache/trivy`, and which is moved out before the checkout and back
+  after the comparison for trivy-action's cache) goes to `RUNNER_TEMP`.
+  Then **the base is checked out where the head was**, with `actions/checkout` at the base
+  SHA (`continue-on-error`; a failed checkout means no base), and audited the way a strict
+  scan of the base would be: every path, link and setting in the base means what it means
+  for that scan, with no relocation and no extra privileges. A base without the working
+  directory is not audited (an empty working directory is the workspace root, and paths
+  are entered as `./<dir>` with `cd -P`, resolving links as the runner's `chdir` does). A
+  checkout that leaves anything the base does not track (`git status --porcelain --ignored`
+  not empty, such as a submodule directory it could not remove) or where `git status`
+  fails gives no base. Trivy's base is also not used when the base has a `.cache/trivy`
+  entry (the head's rule) or a root `trivy.yaml` other than the head's, byte for byte (it
+  also picks the database, and the base scan uses the head's). The `uv.lock` export is written only inside the workspace and
+  never through a symbolic link, on both sides (exit 2 otherwise), so nothing the head
+  writes outlives the checkout. setup-node is set up as in the strict job (same cache, same
+  failures); the head step records `npm config get cache` run from the workspace root (where setup-node
+  asks for it, whatever the working directory), and a
+  final `always()` step creates that directory again, empty, when it lies inside the
+  workspace and the checkout removed it, since setup-node's post step fails on a missing
+  cache path. A base working directory that `cd -P` cannot enter gives no base. Each base audit's exit status is recorded without letting it
+  fail the step, and the comparison gets the base's report and status only when the
+  checkout succeeded. npm and
+  pip-audit (with the pip it resolves through) audit the base with caches of their own,
+  Composer with `--no-cache --no-plugins` and every `COMPOSER_CACHE_*_DIR` set to
+  `/dev/null` (a project's own `cache-*-dir` settings outrank `--no-cache`), and Trivy with
+  the head scan's database (`--skip-db-update --skip-java-db-update`), after removing a
+  `trivy_envs.txt` at the workspace root as trivy-action does before every scan (a base
+  where that fails is not used). A base
+  with a top-level `trivy` entry is not used (setup-trivy removes that directory when it
+  installs Trivy, on a cache miss only, so a strict scan of that base may or may not read
+  it), and a head with a `.cache/trivy` entry, or a `.cache` that is not a directory, counts
+  as failed, its report removed so that no base can clear it (checked before the head's scan:
+  a database the head brings would answer for both scans). Files in a submodule's
+  directory, which `git status` does not report for an uninitialised one, also leave no
+  base. npm and uv
+  look upwards for their project, so the npm base is audited only when `npm prefix` and the
+  nearest `package.json` (which decides the workspace npm audits) are at the same place in
+  both trees, and, when the working directory has a `uv.lock` (uv runs only then), the
+  Python base only when the `uv.lock` and `pyproject.toml` files between each tree's root
+  and the working directory are at the same paths (their contents may differ: each tree is
+  audited with its own); without one, `pyproject.toml` files holding tool settings change
+  nothing. A Trivy finding is the package and the file it was found in (`Target`), not its
+  installed version: a bump that keeps an advisory keeps the finding, and the same advisory
+  in a new module is new.
+  `actions/compare-advisories` decides from the head status first (0 passes). A failed head
+  passes only when its report is readable and names at least one finding, the base's audit
+  failed too, and every (package, advisory) the head names is in the base's readable
+  report; a base whose audit passed has nothing already there. Report envelopes are checked
+  too (npm `auditReportVersion` 2 and an object `metadata`, a pip-audit `fixes` list, all required, a
+  Composer `ignored-advisories` list or object, Trivy `SchemaVersion` 2), Composer reports
+  must hold `advisories` or `abandoned` (2.11 leaves out a kind its policy ignores) and a failed Composer audit must have exited
+  with 1, 2 or 3 (other statuses, such as a network error, prove nothing), and a status file
+  holds 0–255. A Trivy finding's package and target are JSON-quoted in its label, so that
+  neither can read as the other. An npm finding is, for each package at or above the
+  threshold, each of its advisories at or above it (package, advisory URL and ID) and each
+  vulnerable package at or above the threshold it depends on (package, `via` that package), so a version bump that
+  keeps an advisory keeps the finding, and a changed range, fix or install location alone
+  is no new finding; an entry at or above the threshold that names nothing at that level
+  makes the report unreadable. npm lists advisories per package, not per install location,
+  so a pull request that brings an advisory the base already reports for a package to
+  another install of that package passes. A `composer.json` that is not a JSON object is
+  unreadable settings (Composer refuses it too); a Composer advisory whose ID
+  reads as the abandoned-package marker makes the report unreadable. Composer is the one tool
+  whose report lists entries that need not fail the audit (abandoned packages, under the
+  project's `config.audit` and, from Composer 2.11, `config.policy`), so the base is not used
+  when either differs; a Composer 2.11 report with a non-empty `filter` or `cooldown` list
+  is not read; the `unreachable-repositories` list (`ignore-unreachable`) is a warning, as in
+  the strict scan. Any change to the root `trivy.yaml`, a comment included, leaves the Trivy
+  head with no base. Reports
+  are parsed strictly (no duplicate keys or `NaN`, known top-level fields for npm,
+  pip-audit and Composer, an integer `SchemaVersion` for Trivy, every finding with a package
+  and an advisory); anything else fails closed. Known gaps against the strict step: the
+  head audit's JSON run cannot see a failure of the strict step's text output alone (npm's
+  renderer crashing on an `info`-only advisory; a `trivy.yaml` with an invalid report
+  format). Annotations and the job summary escape the report text. This mode adds no build
+  step: the base is the trusted base branch and the head runs the strict step's commands.
+  (pip-audit's own dependency resolution can run a package's build backend while preparing
+  metadata; that exposure is the strict scan's too and is unchanged here.)
 - **CodeQL** (`scan-code`, default false) — init/autobuild/analyze for `inputs.language`;
   needs `security-events: write` + `actions: read` **at runtime, granted by the caller**.
   The job deliberately has no `permissions:` block: GitHub validates nested permission
@@ -448,6 +539,8 @@ tag; the commits are pinned in `.github/workflows/actions.lock`.
 | `setup-python-env` | `python-version` (3.11), `install-dependencies` (true), `working-directory` (.) | `cache-hit` | pip cache keyed on `requirements.txt`/`pyproject.toml`; installs `pip install .` (pyproject) or `-r requirements.txt`. |
 | `setup-php-env`    | `php-version` (8.4), `install-dependencies` (true), `working-directory` (.), `extensions` ('') | — | `extensions` defaults to `json, mbstring, xml, iconv`; composer:v2; composer cache; `composer install`. |
 | `setup-java-env`   | `java-version` (21), `distribution` (temurin), `install-dependencies` (true), `working-directory` (.), `system-packages` ('') | `build-tool` | Auto-detects maven/gradle (fails if neither); validates & apt-installs `system-packages`; best-effort dependency warmup; caches `~/.m2` / `~/.gradle` via explicit `actions/cache` with a restore-keys fallback (setup-java's built-in cache has none, so dependency bumps would always miss). |
+| `scan-base`        | `working-directory` (.) | `sha` | Used by the scan's `fail-on: new` mode: finds a pull request's base commit; `sha` is empty without a usable base or with an absolute working directory or one holding a line break. The scan then checks the base out with `actions/checkout`. |
+| `compare-advisories` | `tool`, `head`, `head-status`, `base`, `base-status`, `head-dir`, `base-dir` | — | Compares two audit reports (`npm`, `pip-audit`, `composer`, `trivy`) by (package, advisory); fails only for findings the base lacks, warns for the rest, writes a job summary. |
 
 ---
 

@@ -17,8 +17,10 @@ repo is consumed by *other* repositories via pinned references.
 Because changes here drive automation that runs in other repositories, **correctness and
 security matter far more than style.** A bad change can mis-merge or block PRs org-wide.
 
-The only executable code in-repo is the Python test suite under `tests/`, which validates
-the workflow templates and language-support matrix (run with `pytest`). Do **not** run
+The executable code in-repo is the Python test suite under `tests/`, which validates
+the workflow templates and language-support matrix (run with `pytest`), and the Python
+scripts the composite actions run (`actions/gemini-agent/build_request.py`,
+`actions/compare-advisories/compare_advisories.py`), which the suite also covers. Do **not** run
 builds — there is no app build.
 
 ## Repository Layout
@@ -42,6 +44,7 @@ builds — there is no app build.
 actions/
   setup-node-env/ setup-python-env/ setup-php-env/ setup-java-env/   # composite actions
   gemini-agent/                    # runs a prompt on the Gemini API managed agent (opt-in engine)
+  scan-base/ compare-advisories/   # the security scan's opt-in fail-on: new mode
 workflow-templates/                # starter workflows (ci, security-scan) + *.properties.json
 tests/                             # pytest suite validating templates + language support
 docs/ARCHITECTURE.md               # deep-dive on every workflow/action (see below)
@@ -127,7 +130,11 @@ packages), `run-lint`/`run-test`/`run-build`, `build-before-test` (JS), `ref`. O
 **`reusable-security-scan.yml`** — dependency audit per language (`npm audit`,
 `pip-audit`, `composer audit --locked`, Trivy for Java) plus optional CodeQL
 (`scan-code`). Runs independently of CI and against untrusted refs, so it never builds the
-project. Exposes an `outcome` output.
+project. Exposes an `outcome` output. Opt-in `fail-on: new` (or `vars.SECURITY_SCAN_FAIL_ON`)
+audits the head, then checks the base out where the head was (`actions/checkout`) and audits it under its own settings, and passes a failed head audit only when
+the base's audit failed too and every finding the head names is also on the base (head exit
+status first, strict parsing, fail closed); the strict step stays byte-for-byte and runs for
+any other value.
 
 **Composite actions** (`actions/<name>`) — `setup-node-env`, `setup-python-env`,
 `setup-php-env`, `setup-java-env`: set up the toolchain with caching and best-effort
