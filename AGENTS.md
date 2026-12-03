@@ -20,7 +20,8 @@ security matter far more than style.** A bad change can mis-merge or block PRs o
 The executable code in-repo is the Python test suite under `tests/`, which validates
 the workflow templates and language-support matrix (run with `pytest`), and the Python
 scripts the composite actions run (`actions/gemini-agent/build_request.py`,
-`actions/compare-advisories/compare_advisories.py`), which the suite also covers. Do **not** run
+`actions/compare-advisories/compare_advisories.py`), which the suite also covers. Some tests
+execute the workflows' inline scripts, so `node`, `bash` and `git` must be on `PATH`. Do **not** run
 builds — there is no app build.
 
 ## Repository Layout
