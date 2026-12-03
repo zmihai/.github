@@ -320,6 +320,17 @@ def test_an_npm_bump_that_drops_some_advisories_keeps_the_rest_already_there(tmp
     assert "Findings: 0 new, 1 already on the base, 1 no longer reported" in out
 
 
+def test_a_dependency_below_the_threshold_is_no_finding(tmp_path):
+    # ws (counted) also depends on a low-severity vulnerable package, new on the head.
+    low = ("lowdep", "https://github.com/advisories/GHSA-lowdep", "low")
+    head = npm_report(WS, low)
+    head["vulnerabilities"]["ws"]["via"].append("lowdep")
+    status, out, _ = compare(tmp_path, "npm", head, npm_report(WS))
+
+    assert status == 0, out
+    assert "Findings: 0 new, 1 already on the base" in out
+
+
 def test_a_low_advisory_below_the_threshold_is_no_finding(tmp_path):
     # The strict threshold is moderate: a low advisory added to ws fails nothing by itself.
     low = ("ws", "https://github.com/advisories/GHSA-low", "low")
@@ -856,7 +867,8 @@ def test_a_deeply_nested_report_is_unreadable(tmp_path):
     status, out, _ = compare(tmp_path, "npm", "[" * 100_000 + "]" * 100_000, npm_report(WS))
 
     assert status == 1
-    assert "report is unreadable (RecursionError)" in out
+    # Python versions differ on whether this nesting overflows; either way it is no report.
+    assert "report is unreadable (RecursionError)" in out or "report is unreadable (not a npm audit report)" in out
 
 
 def test_the_compare_action_runs_the_script_isolated():
@@ -1000,7 +1012,7 @@ def test_a_dependency_that_becomes_direct_keeps_its_advisory_already_there(tmp_p
     assert "Findings: 0 new, 1 already on the base" in out
 
 
-@pytest.mark.parametrize("manifest", ["[" * 100_000 + "]" * 100_000, None])
+@pytest.mark.parametrize("manifest", ["[" * 100_000 + "]" * 100_000, "[]", '"composer"', None])
 def test_composer_settings_nobody_can_read_are_unreadable(tmp_path, manifest):
     head_root, base_root = tree(tmp_path, "h", {}), tree(tmp_path, "b", {})
     if manifest is None:

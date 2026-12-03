@@ -86,7 +86,8 @@ def npm_findings(report):
             if isinstance(via, str):
                 if via not in vulnerabilities:
                     raise Unreadable(f"an npm audit entry for {name} points at a package the report does not have")
-                if counted:
+                # A dependency below the threshold fails nothing (npm rates it on its own).
+                if counted and vulnerabilities[via].get("severity") in NPM_LEVELS:
                     found.add(finding(name, f"via {via}"))
                 continue
             if not isinstance(via, dict) or not isinstance(via.get("severity"), str) or via["severity"] not in NPM_ALL_LEVELS:
@@ -241,7 +242,10 @@ def composer_audit_settings(directory):
     except (ValueError, RecursionError):
         # Unreadable settings prove nothing; this value never equals another tree's.
         return ("unreadable", os.path.realpath(directory))
-    config = manifest.get("config") if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict):
+        # Composer refuses a composer.json that is not an object; so does this comparison.
+        return ("unreadable", os.path.realpath(directory))
+    config = manifest.get("config")
     if not isinstance(config, dict):
         config = {}
     # Composer 2.11 reads `config.policy` besides `config.audit`.

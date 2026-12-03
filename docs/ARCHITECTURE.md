@@ -478,12 +478,13 @@ did not run).
   holds 0–255. A Trivy finding's package and target are JSON-quoted in its label, so that
   neither can read as the other. An npm finding is, for each package at or above the
   threshold, each of its advisories at or above it (package, advisory URL and ID) and each
-  vulnerable package it depends on (package, `via` that package), so a version bump that
+  vulnerable package at or above the threshold it depends on (package, `via` that package), so a version bump that
   keeps an advisory keeps the finding, and a changed range, fix or install location alone
   is no new finding; an entry at or above the threshold that names nothing at that level
   makes the report unreadable. npm lists advisories per package, not per install location,
   so a pull request that brings an advisory the base already reports for a package to
-  another install of that package passes; a Composer advisory whose ID
+  another install of that package passes. A `composer.json` that is not a JSON object is
+  unreadable settings (Composer refuses it too); a Composer advisory whose ID
   reads as the abandoned-package marker makes the report unreadable. Composer is the one tool
   whose report lists entries that need not fail the audit (abandoned packages, under the
   project's `config.audit` and, from Composer 2.11, `config.policy`), so the base is not used
