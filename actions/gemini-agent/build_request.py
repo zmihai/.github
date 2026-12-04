@@ -37,8 +37,11 @@ REVIEW_NOTES = """
 - The repository is cloned at /workspace/repo on its default branch. Before reviewing, run in it:
   `git fetch origin "pull/{pr}/head:agent-review-head" "{base}"` then
   `git checkout agent-review-head`, and confirm that HEAD is {head}. Read the surrounding code
-  of every changed file before judging the change. You may run the project's own tests or
-  linters only when they need no network access. Never commit or push.
+  of every changed file before judging the change. Where it is practical, open a changed
+  source file itself instead of judging it from the diff alone; lock files, generated files
+  and files whose only change is a version number can be judged from the diff. You may run
+  the project's own tests or linters only when they need no network access. Never commit or
+  push.
 - Pass `commitID` "{head}" when you create the pending review.
 - This single review also replaces the separate security analysis. Review every changed file
   for vulnerabilities (injection, cross-site scripting, authentication and access-control flaws,
