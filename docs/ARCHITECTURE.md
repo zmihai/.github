@@ -9,7 +9,7 @@ For day-to-day guidance and conventions, see [AGENTS.md](../AGENTS.md).
 
 This repo is `.github` — an organization-level repository of **reusable GitHub
 Actions workflows**, **composite actions**, **starter workflow templates**, and a
-**Gemini-CLI-powered PR review/merge automation**. Other repositories consume it via
+**Gemini-powered PR review/merge automation**. Other repositories consume it via
 references; nothing here builds an app of its own.
 
 ---
@@ -17,8 +17,11 @@ references; nothing here builds an app of its own.
 ## 1. Gemini automation (the heart of the repo)
 
 The Gemini automation reviews PRs, runs a security pass, and conditionally squash-merges,
-all driven by the Gemini CLI (`google-github-actions/run-gemini-cli`) running the GitHub
-MCP server. There are four workflows plus two prompt files:
+on one of two engines. Sections 1.1 to 1.7 describe the shared gate and dispatch and the Gemini
+CLI engine (`google-github-actions/run-gemini-cli` running the GitHub MCP server), which a
+consumer selects with `vars.GEMINI_ENGINE == 'cli'`; the default engine, a Gemini API managed
+agent with its own two workflows, is section 1.8. For the Gemini CLI engine there are four
+workflows plus two prompt files:
 
 ```
 reusable-gemini-guard.yml      ── trigger policy + command/ref/fork resolution (shared gate)
@@ -96,7 +99,8 @@ The downstream caller wires this to `pull_request`, `issue_comment`, `issues`, a
 
 **Inputs:** `projects` (optional JSON string, default `[]`), `ref` (optional).
 **Secrets (all optional, forwarded explicitly to review/merge):** `GEMINI_API_KEY`,
-`GOOGLE_API_KEY`, `APP_PRIVATE_KEY`. At least one Gemini auth method
+`GOOGLE_API_KEY`, `APP_PRIVATE_KEY`. The default agent engine needs `GEMINI_API_KEY` and
+fails without it. On the Gemini CLI engine at least one Gemini auth method
 (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, or Vertex AI via vars-configured WIF) must be
 configured or review/merge fail at the Gemini CLI step; the GitHub App path
 (`vars.APP_ID` + `APP_PRIVATE_KEY`) is GitHub identity only, not Gemini auth.
@@ -233,7 +237,7 @@ Encoded in `pr-merge.toml` and summarized in `.github/copilot-instructions.md`:
 > merged an unfixed Critical. Do not re-enable a remediate-then-merge-Critical posture
 > without a confirm-fix-on-remote guard.
 
-### 1.7 Gemini model & CLI version selection
+### 1.7 Gemini model & CLI version selection (Gemini CLI engine)
 
 Resolved per task, each falling back to a shared var, then a literal default:
 

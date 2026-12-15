@@ -10,7 +10,7 @@ This file provides guidance to AI agents when working with code in this reposito
 
 This is `.github` — an **organization-level repository of reusable GitHub Actions
 workflows, composite actions, and starter workflow templates**. Its centerpiece is a
-**Gemini-CLI-powered automation** that reviews pull requests, runs a security pass, and
+**Gemini-powered automation** that reviews pull requests, runs a security pass, and
 conditionally squash-merges them. There is no application to build here; everything in this
 repo is consumed by *other* repositories via pinned references.
 
@@ -224,8 +224,8 @@ before relying on them.
 
 - **`gemini-flash-latest` is a deliberate, capable choice** (a floating alias for the current
   Flash release). Do
-  not treat it as weak or propose "upgrading" it. Model selection is `GEMINI_*_MODEL` →
-  `GEMINI_MODEL` → `gemini-flash-latest`.
+  not treat it as weak or propose "upgrading" it. On the Gemini CLI engine, model selection is
+  `GEMINI_*_MODEL` → `GEMINI_MODEL` → `gemini-flash-latest`.
 - **Keep `GEMINI_DEBUG` `false`/unset.** Debug-on emits multi-MB stderr that exceeds GitHub
   Actions' template object-size limit and fails the job. For observability use
   `UPLOAD_ARTIFACTS=true` (uploads `stdout.log`/`stderr.log`/`telemetry.log`) — note that
