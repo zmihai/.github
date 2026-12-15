@@ -1,4 +1,4 @@
-"""The opt-in 'new findings only' mode of the dependency scan."""
+"""The 'new findings only' mode of the dependency scan (the default; 'all' is the strict scan)."""
 
 import json
 import os

@@ -109,11 +109,11 @@ jobs:
 
 ## 🤖 Gemini AI Workflows
 
-These workflows integrate Google Gemini for automated PR reviews and merging.
+These workflows integrate Google Gemini for automated PR reviews and merging. From v1.0.0 the reviews and merges run on the [Gemini agent engine](#gemini-agent-engine-the-default-from-v100) unless the repository variable `GEMINI_ENGINE` is set to `cli`; the model and CLI version variables in the next section, and the Gemini Review and Gemini Test & Merge sections, describe the Gemini CLI engine.
 
-### Gemini Model Selection
+### Gemini Model Selection (Gemini CLI engine)
 
-The Gemini workflows select models from task-specific variables first, then fall back to the shared `GEMINI_MODEL` variable. If neither is set, the workflow uses `gemini-flash-latest`.
+The agent engine has its own model variables (see its section). The Gemini CLI workflows select models from task-specific variables first, then fall back to the shared `GEMINI_MODEL` variable. If neither is set, the workflow uses `gemini-flash-latest`.
 
 - `GEMINI_REVIEW_MODEL`: Pull request review model.
 - `GEMINI_SECURITY_REVIEW_MODEL`: Security-focused review model.
