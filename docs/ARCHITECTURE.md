@@ -250,14 +250,14 @@ Resolved per task, each falling back to a shared var, then a literal default:
   because newer CLI releases tightened env/MCP permissions and need prompt/action updates
   before they can safely replace the pin.
 
-### 1.8 The agent engine (opt-in, preview)
+### 1.8 The agent engine (the default)
 
-`vars.GEMINI_ENGINE == 'agent'` (GitHub compares without regard to letter case) in the consumer repository switches dispatch from the
-Gemini CLI jobs to two agent jobs. Every Gemini CLI job carries the opposite predicate, so
-exactly one engine runs and an unset variable leaves the behaviour above untouched. Unset is
-deprecated as a way to choose the Gemini CLI: the dispatch job logs a notice on every run that handles a review or
-merge command without the variable, and a later release makes `agent` the default (`cli`, like any
-other value, keeps the Gemini CLI). The agent jobs default to `gemini-4-hydrogen`, a model the
+With `vars.GEMINI_ENGINE` unset or `agent` (GitHub compares without regard to letter case) in the
+consumer repository, dispatch runs two agent jobs in place of the Gemini CLI jobs
+(`vars.GEMINI_ENGINE == '' || vars.GEMINI_ENGINE == 'agent'`). Every Gemini CLI job carries the
+opposite predicate, so exactly one engine runs: `cli`, like any other value, keeps the Gemini CLI
+and the behaviour above. Up to v0.19.0 unset meant the Gemini CLI, with a notice of this change
+from v0.18.0. The agent jobs default to `gemini-4-hydrogen`, a model the
 Gemini CLI's README says it is not optimized for; Hydrogen was never run on the CLI engine here.
 
 ```
@@ -359,9 +359,9 @@ reusable-gemini-dispatch.yml
   defence against a workflow written to mislead. The log line `Merge path: direct`,
   `Merge path: direct (review <id> approved this head commit in an earlier run)` or
   `Merge path: full (<reason>)` records the choice. The direct path is
-  opt-in: the variable `GEMINI_AGENT_MERGE_PATH` must be `direct`. Unset or `full`, every
-  merge builds the previous prompt (unset also logs a notice that a later release changes the
-  default to `direct`); an unknown value fails the job. The
+  the default: with the variable `GEMINI_AGENT_MERGE_PATH` unset or `direct` it is taken
+  whenever the conditions hold. With `full`, every
+  merge builds the previous prompt; an unknown value fails the job. The
   path saves tokens; it is not a gate. A blocking review submitted after the pre-run snapshot is
   not seen on this path (on a merge-only command the lookup, a little later, still sees one
   from the review account); the merge call is the agent's first tool call, so that window is
@@ -429,8 +429,9 @@ did not run).
     lockfiles (not built JAR/WAR artifacts); a Gradle project with only `build.gradle` and no lockfile may not be fully
     assessed.
   - unsupported language → `dependency-scan-unsupported` fails.
-- **New findings only** (opt-in, `fail-on: new` or `vars.SECURITY_SCAN_FAIL_ON == 'new'`;
-  each dependency job reads `inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all'` into
+- **New findings only** (the default; `fail-on: all` or `vars.SECURITY_SCAN_FAIL_ON == 'all'`
+  keeps the strict scan;
+  each dependency job reads `inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new'` into
   `SCAN_FAIL_ON`; Actions compares strings without case, so `NEW` is `new` too). The strict
   step above is unchanged and runs whenever `SCAN_FAIL_ON` is not `new`. In `new` mode the
   job runs the strict audit command as JSON on the head (npm with the explicit

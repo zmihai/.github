@@ -606,7 +606,8 @@ def test_the_mode_is_read_from_the_input_then_the_repository_variable():
         "default": "",
     }
     for job in JOBS:
-        assert data["jobs"][job]["env"] == {"SCAN_FAIL_ON": "${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}"}
+        # 'new' is the default; the input or the variable set to 'all' keeps the strict scan.
+        assert data["jobs"][job]["env"] == {"SCAN_FAIL_ON": "${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new' }}"}
 
 
 # The strict steps as they were before the mode existed.

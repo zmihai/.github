@@ -1,6 +1,7 @@
 name: '🤖 Gemini Agent Review (preview)'
 
-# Opt-in preview engine, used only when the consumer sets vars.GEMINI_ENGINE to 'agent'.
+# The default engine: used when the consumer's vars.GEMINI_ENGINE is unset or 'agent' (any other
+# value, 'cli' being the documented one, selects the gemini-cli workflows).
 # Same interface as gemini-review.yml, but the
 # review runs on the Gemini API's managed agent (see actions/gemini-agent) instead of gemini-cli.
 #

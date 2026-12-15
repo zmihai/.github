@@ -94,14 +94,6 @@ jobs:
           permission-issues: 'write'
           permission-pull-requests: 'write'
 
-      # The engine is a choice per repository. Unset still means the Gemini CLI, and says so:
-      # a later release makes the agent engine the default, so that a version bump alone
-      # changes nothing now and the change does not arrive unannounced then.
-      - name: 'Announce the coming engine default'
-        if: ${{ vars.GEMINI_ENGINE == '' && (needs.guard.outputs.command == 'review' || needs.guard.outputs.command == 'review-and-merge' || needs.guard.outputs.command == 'merge') }}
-        run: |-
-          echo "::notice::GEMINI_ENGINE is not set, so this repository uses the Gemini CLI for reviews and merges. That default is deprecated: a later release will use the Gemini agent engine. Set the repository variable GEMINI_ENGINE to 'agent' to adopt that now, or to 'cli' to keep the Gemini CLI."
-
       - name: 'Acknowledge request'
         if: ${{ needs.guard.outputs.command != 'fallthrough' && needs.guard.outputs.command != 'unsupported-fork' }}
         env:
@@ -132,7 +124,7 @@ jobs:
   review:
     needs: 'dispatch'
     if: |-
-      ${{ vars.GEMINI_ENGINE != 'agent' && (needs.dispatch.outputs.command == 'review' || needs.dispatch.outputs.command == 'review-and-merge') }}
+      ${{ (vars.GEMINI_ENGINE != '' && vars.GEMINI_ENGINE != 'agent') && (needs.dispatch.outputs.command == 'review' || needs.dispatch.outputs.command == 'review-and-merge') }}
     uses: './.github/workflows/gemini-review.yml'
     permissions:
       contents: 'read'
@@ -161,7 +153,7 @@ jobs:
       - 'dispatch'
       - 'review'
     if: |-
-      ${{ vars.GEMINI_ENGINE != 'agent' && (needs.dispatch.outputs.command == 'merge' || needs.review.outputs.command == 'review-and-merge') }}
+      ${{ (vars.GEMINI_ENGINE != '' && vars.GEMINI_ENGINE != 'agent') && (needs.dispatch.outputs.command == 'merge' || needs.review.outputs.command == 'review-and-merge') }}
     uses: './.github/workflows/gemini-merge.yml'
     # Mirrors the permissions gemini-merge.yml's job actually requests —
     # anything listed here becomes part of the mandatory caller grant
@@ -184,13 +176,13 @@ jobs:
       GOOGLE_API_KEY: '${{ secrets.GOOGLE_API_KEY }}'
       APP_PRIVATE_KEY: '${{ secrets.APP_PRIVATE_KEY }}'
 
-  # Opt-in preview engine: with the repository variable GEMINI_ENGINE set to 'agent', the review and merge
-  # run on the Gemini managed agent instead of gemini-cli. The guard, the dispatch step and the
-  # failure comment are shared.
+  # The default engine: with the repository variable GEMINI_ENGINE unset or 'agent', the review and
+  # merge run on the Gemini managed agent. Any other value ('cli' is the documented one) selects the
+  # gemini-cli jobs above. The guard, the dispatch step and the failure comment are shared.
   agent-review:
     needs: 'dispatch'
     if: |-
-      ${{ vars.GEMINI_ENGINE == 'agent' && (needs.dispatch.outputs.command == 'review' || needs.dispatch.outputs.command == 'review-and-merge') }}
+      ${{ (vars.GEMINI_ENGINE == '' || vars.GEMINI_ENGINE == 'agent') && (needs.dispatch.outputs.command == 'review' || needs.dispatch.outputs.command == 'review-and-merge') }}
     uses: './.github/workflows/gemini-agent-review.yml'
     permissions:
       contents: 'read'
@@ -216,7 +208,7 @@ jobs:
     # accepts: a successful dispatch, plus either a skipped review on a merge-only command or a
     # successful review on review-and-merge.
     if: |-
-      ${{ !cancelled() && vars.GEMINI_ENGINE == 'agent' && needs.dispatch.result == 'success' && ((needs.dispatch.outputs.command == 'merge' && needs.agent-review.result == 'skipped') || (needs.agent-review.result == 'success' && needs.agent-review.outputs.command == 'review-and-merge')) }}
+      ${{ !cancelled() && (vars.GEMINI_ENGINE == '' || vars.GEMINI_ENGINE == 'agent') && needs.dispatch.result == 'success' && ((needs.dispatch.outputs.command == 'merge' && needs.agent-review.result == 'skipped') || (needs.agent-review.result == 'success' && needs.agent-review.outputs.command == 'review-and-merge')) }}
     uses: './.github/workflows/gemini-agent-merge.yml'
     permissions:
       contents: 'write'

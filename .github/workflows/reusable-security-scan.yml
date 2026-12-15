@@ -39,11 +39,11 @@ on:
 
       fail-on:
         description: >-
-          Which dependency findings fail the scan: 'all' (the default) or 'new'. With 'new', a
+          Which dependency findings fail the scan: 'new' (the default) or 'all'. With 'new', a
           pull request run also audits the pull request's base and fails only for findings
           the base does not have; the others are reported as warnings. Runs without a pull
           request base (a push, a schedule) stay strict. Empty reads the repository
-          variable SECURITY_SCAN_FAIL_ON, then 'all'. Any value other than 'new' is strict.
+          variable SECURITY_SCAN_FAIL_ON, then 'new'. Any value other than 'new' is strict.
         required: false
         type: string
         default: ''
@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 10
     env:
       # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
-      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -288,7 +288,7 @@ jobs:
     timeout-minutes: 10
     env:
       # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
-      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -555,7 +555,7 @@ jobs:
     timeout-minutes: 10
     env:
       # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
-      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -671,7 +671,7 @@ jobs:
     timeout-minutes: 15
     env:
       # Only 'new' relaxes the scan; anything else, a typo included, keeps it strict.
-      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'all' }}
+      SCAN_FAIL_ON: ${{ inputs.fail-on || vars.SECURITY_SCAN_FAIL_ON || 'new' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6.0.2

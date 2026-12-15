@@ -1,5 +1,5 @@
 name: 'Run the Gemini managed agent'
-description: 'Opt-in preview engine (vars.GEMINI_ENGINE == agent). Runs the pr-review or pr-merge command prompt on the Gemini API managed agent (driven by the gemini-api CLI) instead of gemini-cli, and waits for it to finish.'
+description: 'The default engine (vars.GEMINI_ENGINE unset or agent). Runs the pr-review or pr-merge command prompt on the Gemini API managed agent (driven by the gemini-api CLI) instead of gemini-cli, and waits for it to finish.'
 
 # The agent runs in a sandbox hosted by Google. It reaches GitHub in two ways only:
 # - GitHub's hosted MCP server, which limits it to the pull request tools named in
@@ -44,7 +44,7 @@ inputs:
     required: false
     default: ''
   merge_path:
-    description: "Merge runs only. 'direct': when the review job approved the head (or, on a merge-only command, the reviewer_login account's standing approval of the head is on the pull request) and no project outcome failed, the agent is told to merge without repeating the review. 'full': the agent always repeats the review before merging. Empty: the same as 'full' for now, with a notice that a later release changes the default to 'direct'."
+    description: "Merge runs only. 'direct': when the review job approved the head (or, on a merge-only command, the reviewer_login account's standing approval of the head is on the pull request) and no project outcome failed, the agent is told to merge without repeating the review. 'full': the agent always repeats the review before merging. Empty: the same as 'direct'."
     required: false
     default: ''
   reviewer_login:

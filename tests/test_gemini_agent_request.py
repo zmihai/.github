@@ -464,7 +464,6 @@ def test_a_merge_only_command_on_the_direct_path_lists_the_reviews(tmp_path):
         # Not a merge on the direct path, or no account to look for.
         (context_text(review_summary=""), {"MODE": "review"}),
         (context_text(review_summary=""), {"MERGE_PATH": "full"}),
-        (context_text(review_summary=""), {"MERGE_PATH": ""}),
         (context_text(review_summary=""), {"REVIEWER_LOGIN": ""}),
     ],
 )
@@ -473,6 +472,13 @@ def test_no_other_run_lists_the_reviews(tmp_path, summary, overrides):
 
     assert calls == []
     assert stdout.splitlines() == ["REVIEWS_FILE="]
+
+
+def test_an_unset_merge_path_lists_the_reviews_like_direct(tmp_path):
+    # The direct path is the default: a merge-only run without the variable looks for the approval.
+    _, calls = listing_step(tmp_path, context_text(review_summary=""), MERGE_PATH="")
+
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("blank", [" ", "\n\t", "\u001c", "\u00a0"])
@@ -492,7 +498,7 @@ def test_without_a_file_for_the_listing_only_the_direct_path_is_lost(tmp_path):
     assert stdout.splitlines() == ["::warning::Could not list the pull request reviews; this merge repeats the review.", "REVIEWS_FILE="]
 
 
-@pytest.mark.parametrize("overrides", [{"MODE": "review"}, {"MERGE_PATH": "full"}, {"MERGE_PATH": ""}, {"REVIEWER_LOGIN": ""}, {"REVIEWER_LOGIN": "invalid name"}])
+@pytest.mark.parametrize("overrides", [{"MODE": "review"}, {"MERGE_PATH": "full"}, {"REVIEWER_LOGIN": ""}, {"REVIEWER_LOGIN": "invalid name"}])
 def test_only_a_run_that_could_look_opens_the_input_data_twice(tmp_path, overrides):
     # A pipe nobody writes to: opening it would never return.
     pipe = tmp_path / "context.pipe"
@@ -566,19 +572,20 @@ def test_full_setting_keeps_the_previous_request(tmp_path):
 
 
 @pytest.mark.parametrize("setting", [None, ""])
-def test_unset_keeps_the_previous_request_and_announces_the_change(tmp_path, setting):
-    # A version bump alone must not change how a consumer merges: the direct path is opt-in.
+def test_unset_takes_the_direct_path_without_a_notice(tmp_path, setting):
+    # The direct path is the default; 'full' is the way to keep repeating the review.
     overrides = {} if setting is None else {"MERGE_PATH": setting}
     result, request = build(tmp_path, "merge", context_data=clean_context(), **overrides)
+    (tmp_path / "set").mkdir()
+    _, explicit = build(tmp_path / "set", "merge", context_data=clean_context(), MERGE_PATH="direct")
 
     assert result.returncode == 0, result.stderr
     prompt = json.loads(request.read_text(encoding="utf-8"))["input"]
-    assert DIRECT_HEADING not in prompt
-    assert json.dumps(LONG_BODY)[1:-1] in prompt
+    assert prompt.count(DIRECT_HEADING) == 1
+    assert request.read_text(encoding="utf-8") == explicit.read_text(encoding="utf-8")
     lines = result.stdout.splitlines()
-    assert [line for line in lines if line.startswith("Merge path: ")] == ["Merge path: full (GEMINI_AGENT_MERGE_PATH is not set)"]
-    notices = [line for line in lines if line.startswith("::notice::")]
-    assert len(notices) == 1 and "deprecated" in notices[0] and "'direct'" in notices[0]
+    assert [line for line in lines if line.startswith("Merge path: ")] == ["Merge path: direct"]
+    assert "::notice::" not in result.stdout
 
 
 def test_short_description_is_left_alone_on_the_direct_path(tmp_path):
@@ -756,34 +763,29 @@ def test_the_review_job_hands_over_the_project_outcomes_and_both_jobs_default_to
         assert "hydrogen" not in (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 
 
-def test_an_unset_engine_is_announced_and_changes_nothing():
+def test_the_agent_engine_is_the_default_and_any_other_value_keeps_the_cli():
     import yaml
 
     dispatch = yaml.safe_load((ROOT / ".github" / "workflows" / "reusable-gemini-dispatch.yml").read_text(encoding="utf-8"))
-    steps = [step for step in dispatch["jobs"]["dispatch"]["steps"] if "GEMINI_ENGINE is not set" in step.get("run", "")]
-    assert len(steps) == 1
-    # Only when the variable is unset, and only on a run that reviews or merges.
-    assert steps[0]["if"] == (
-        "${{ vars.GEMINI_ENGINE == '' && (needs.guard.outputs.command == 'review'"
-        " || needs.guard.outputs.command == 'review-and-merge' || needs.guard.outputs.command == 'merge') }}"
-    )
-    # The whole step is this one line; it says what is deprecated and both ways to choose.
-    assert steps[0]["run"] == (
-        'echo "::notice::GEMINI_ENGINE is not set, so this repository uses the Gemini CLI for reviews and merges.'
-        " That default is deprecated: a later release will use the Gemini agent engine."
-        " Set the repository variable GEMINI_ENGINE to 'agent' to adopt that now, or to 'cli' to keep the Gemini CLI.\""
-    )
-    done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps[0]["run"]], capture_output=True, text=True)
-    assert done.returncode == 0 and done.stdout.startswith("::notice::GEMINI_ENGINE is not set") and done.stdout.count("\n") == 1
-    assert set(steps[0]) == {"name", "if", "run"}
-    # Which engine runs is unchanged: the agent only on 'agent', the Gemini CLI on anything else.
+    # Nothing is announced any more: the default has changed.
+    assert [step for step in dispatch["jobs"]["dispatch"]["steps"] if "GEMINI_ENGINE" in json.dumps(step)] == []
     jobs = dispatch["jobs"]
+    agent = "(vars.GEMINI_ENGINE == '' || vars.GEMINI_ENGINE == 'agent')"
+    cli = "(vars.GEMINI_ENGINE != '' && vars.GEMINI_ENGINE != 'agent')"
+    # The Gemini CLI jobs run only on a value that is set and is not 'agent' ('cli' is the documented one).
     for name in ("review", "merge"):
-        assert jobs[name]["if"].startswith("${{ vars.GEMINI_ENGINE != 'agent' && ")
-    # A bare merge command still reaches the agent merge job, whose condition names its own status function.
-    assert jobs["agent-merge"]["if"].startswith("${{ !cancelled() && vars.GEMINI_ENGINE == 'agent' && needs.dispatch.result == 'success' && ((needs.dispatch.outputs.command == 'merge' && needs.agent-review.result == 'skipped') || ")
-    assert jobs["agent-review"]["if"].startswith("${{ vars.GEMINI_ENGINE == 'agent' && ")
-    assert "vars.GEMINI_ENGINE == 'agent'" in jobs["agent-merge"]["if"]
+        assert jobs[name]["if"].startswith("${{ " + cli + " && (")
+        assert agent not in jobs[name]["if"]
+    # The agent jobs run when the variable is unset or 'agent'. A bare merge command still reaches
+    # the agent merge job, whose condition names its own status function.
+    assert jobs["agent-review"]["if"].startswith("${{ " + agent + " && (")
+    assert jobs["agent-merge"]["if"].startswith("${{ !cancelled() && " + agent + " && needs.dispatch.result == 'success' && ((needs.dispatch.outputs.command == 'merge' && needs.agent-review.result == 'skipped') || ")
+    for name in ("agent-review", "agent-merge"):
+        assert cli not in jobs[name]["if"]
+    # Each of the four conditions names the variable exactly twice, in one of the two forms above,
+    # so every value selects exactly one engine.
+    for name in ("review", "merge", "agent-review", "agent-merge"):
+        assert jobs[name]["if"].count("vars.GEMINI_ENGINE") == 2
 
 
 # A merge-only command: no review job ran, so the Input Data carries an empty review summary, and
@@ -1042,17 +1044,23 @@ def test_a_blank_summary_counts_as_nothing_handed_over(tmp_path, blank):
         ({"REVIEWER_LOGIN": BOT + " "}, "Merge path: full (the review job did not hand over an approval of this head commit)"),
         ({"REVIEWER_LOGIN": "someone-else[bot]"}, f"Merge path: full ({NO_STANDING})"),
         ({"REVIEWS_FILE": "/nonexistent/reviews.json"}, f"Merge path: full ({NO_STANDING})"),
-        # The direct path is opt-in; the other settings never look.
+        # 'full' never looks.
         ({"MERGE_PATH": "full"}, "Merge path: full (set by GEMINI_AGENT_MERGE_PATH)"),
-        ({"MERGE_PATH": ""}, "Merge path: full (GEMINI_AGENT_MERGE_PATH is not set)"),
     ],
 )
-def test_the_lookup_needs_the_listing_the_account_and_the_opt_in(tmp_path, overrides, line):
+def test_the_lookup_needs_the_listing_and_the_account_and_is_not_made_on_full(tmp_path, overrides, line):
     result, prompt = merge_only(tmp_path, [review(41, "APPROVED", 5)], **overrides)
 
     assert merge_path_line(result) == line
     assert DIRECT_HEADING not in prompt
     assert input_data(prompt)["review_summary"] == ""
+
+
+def test_the_lookup_is_made_without_the_variable(tmp_path):
+    result, prompt = merge_only(tmp_path, [review(41, "APPROVED", 5)], MERGE_PATH="")
+
+    assert merge_path_line(result).startswith("Merge path: direct (review 41 ")
+    assert prompt.count(DIRECT_HEADING) == 1
 
 
 # The last one is a listing that was not written as pages.

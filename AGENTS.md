@@ -33,8 +33,8 @@ builds — there is no app build.
     reusable-gemini-dispatch.yml   # entry point: guard, then fan out on the command
     gemini-review.yml              # code-review pass + security pass (2 Gemini calls)
     gemini-merge.yml               # classify failures, optionally remediate, squash-merge
-    gemini-agent-review.yml        # opt-in engine (vars.GEMINI_ENGINE == 'agent'): one review run
-    gemini-agent-merge.yml         # opt-in engine: merge run, same gates as gemini-merge.yml
+    gemini-agent-review.yml        # default engine (vars.GEMINI_ENGINE unset or 'agent'): one review run
+    gemini-agent-merge.yml         # default engine: merge run, same gates as gemini-merge.yml
     reusable-ci.yml                # language dispatcher → ci-{npm,python,php,java}.yml
     ci-npm.yml / ci-python.yml / ci-php.yml / ci-java.yml   # per-language CI
     reusable-security-scan.yml     # dependency audit + optional CodeQL
@@ -44,8 +44,8 @@ builds — there is no app build.
   copilot-instructions.md          # review guidance for AI reviewers of THIS repo
 actions/
   setup-node-env/ setup-python-env/ setup-php-env/ setup-java-env/   # composite actions
-  gemini-agent/                    # runs a prompt on the Gemini API managed agent (opt-in engine)
-  scan-base/ compare-advisories/   # the security scan's opt-in fail-on: new mode
+  gemini-agent/                    # runs a prompt on the Gemini API managed agent (default engine)
+  scan-base/ compare-advisories/   # the security scan's fail-on: new mode (the default)
 workflow-templates/                # starter workflows (ci, security-scan) + *.properties.json
 tests/                             # pytest suite validating templates + language support
 docs/ARCHITECTURE.md               # deep-dive on every workflow/action (see below)
@@ -99,13 +99,12 @@ prompt, composite action, or template. The summary below is enough for orientati
   the PR's source branch, then squash-merges — subject to the merge policy below. A
   post-run gate verifies the run left a **durable** outcome (actually merged, or actually
   submitted a new decisive review), comparing against a pre-run snapshot of review IDs.
-- **Agent engine (opt-in, preview).** With the consumer variable `GEMINI_ENGINE` set to
+- **Agent engine (the default since v1.0.0).** With the consumer variable `GEMINI_ENGINE` unset or
   `agent`, dispatch routes the same commands to `gemini-agent-review.yml` /
   `gemini-agent-merge.yml`, which run the same prompt files on a Gemini API managed agent
-  through `actions/gemini-agent` (pinned `gemini-api` CLI, checksum-verified). Unset, every
-  job behaves as before, and the dispatch job logs a notice that a later release makes
-  `agent` the default (`cli` keeps the Gemini CLI) — keep it that way: the engine predicate is the only edit the
-  agent path may make to the Gemini CLI jobs. One agent run replaces the two review
+  through `actions/gemini-agent` (pinned `gemini-api` CLI, checksum-verified). Any other value (`cli`
+  is the documented one) keeps the Gemini CLI jobs, which behave as before — keep it that way: the
+  engine predicate is the only edit the agent path may make to the Gemini CLI jobs. One agent run replaces the two review
   passes; the merge workflow keeps the pre-run snapshot, the blocking-review skip and the
   durable-outcome gate. The run step owns the whole lifecycle (build request, start, poll,
   cancel on timeout or job cancellation) — read its header comment before changing it.
@@ -114,9 +113,8 @@ prompt, composite action, or template. The summary below is enough for orientati
   instructions) gets a "direct merge path" prompt section that skips the second review; the
   choice is made in `build_request.py`, never by the model. A merge-only command hands over
   no review, so the review account's standing approval of the head commit is read from the
-  pull request and held to the same checks. It is opt-in
-  (`GEMINI_AGENT_MERGE_PATH=direct`); unset or `full` repeats the review, and a later release
-  makes `direct` the default.
+  pull request and held to the same checks. It is the default
+  (`GEMINI_AGENT_MERGE_PATH` unset or `direct`); `full` repeats the review.
 - Repo-vars consulted: `APP_ID`/`APP_PRIVATE_KEY` (GitHub App identity),
   `GEMINI_*_MODEL`/`GEMINI_MODEL`, `GEMINI_CLI_VERSION`, `GEMINI_DEBUG`,
   `UPLOAD_ARTIFACTS`, and the GCP/Vertex vars (`GOOGLE_CLOUD_*`, `GCP_WIF_PROVIDER`,
@@ -131,7 +129,7 @@ packages), `run-lint`/`run-test`/`run-build`, `build-before-test` (JS), `ref`. O
 **`reusable-security-scan.yml`** — dependency audit per language (`npm audit`,
 `pip-audit`, `composer audit --locked`, Trivy for Java) plus optional CodeQL
 (`scan-code`). Runs independently of CI and against untrusted refs, so it never builds the
-project. Exposes an `outcome` output. Opt-in `fail-on: new` (or `vars.SECURITY_SCAN_FAIL_ON`)
+project. Exposes an `outcome` output. The default `fail-on: new` mode (`all`, by input or `vars.SECURITY_SCAN_FAIL_ON`, is strict)
 audits the head, then checks the base out where the head was (`actions/checkout`) and audits it under its own settings, and passes a failed head audit only when
 the base's audit failed too and every finding the head names is also on the base (head exit
 status first, strict parsing, fail closed); the strict step stays byte-for-byte and runs for
@@ -305,7 +303,7 @@ before relying on them.
 - `.github/workflows/reusable-gemini-dispatch.yml` — entry point / command router.
 - `.github/workflows/gemini-review.yml` — code-review + security passes; builds `review_summary`.
 - `.github/workflows/gemini-merge.yml` — merge policy execution + durable-outcome gate.
-- `.github/workflows/gemini-agent-review.yml` / `gemini-agent-merge.yml` — the opt-in agent engine.
+- `.github/workflows/gemini-agent-review.yml` / `gemini-agent-merge.yml` — the default agent engine.
 - `actions/gemini-agent/action.yml` + `build_request.py` — agent run lifecycle and request builder.
 - `.github/commands/pr-merge.toml` — the prompt encoding the merge/remediation policy.
 - `.github/commands/pr-review.toml` — the review prompt (severity levels, comment format).

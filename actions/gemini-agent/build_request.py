@@ -145,11 +145,11 @@ is therefore done, and its result is the Review Summary in the Input Data.
 
 
 def merge_path_setting() -> str:
-    """Returns 'direct', 'full', or '' when the variable is not set (the full path, for now)."""
+    """Returns 'direct' or 'full'. Not set means 'direct'."""
     path = os.environ.get("MERGE_PATH", "")
     if path and path not in MERGE_PATHS:
         sys.exit(f"MERGE_PATH must be one of {', '.join(MERGE_PATHS)} (or empty), got {path!r}")
-    return path
+    return path or "direct"
 
 
 def direct_merge_refusal(context, head: str) -> str:
@@ -350,11 +350,6 @@ def main() -> None:
         setting = merge_path_setting()
         if setting == "full":
             print("Merge path: full (set by GEMINI_AGENT_MERGE_PATH)")
-        elif not setting:
-            # The direct path is opt-in, so that a version bump alone changes nothing. Repeating
-            # the review is deprecated as the default; a later release makes 'direct' the default.
-            print("::notice::GEMINI_AGENT_MERGE_PATH is not set, so merge runs repeat the review. That default is deprecated: a later release will merge a clean pull request directly. Set the variable to 'direct' to adopt that now, or to 'full' to keep repeating the review.")
-            print("Merge path: full (GEMINI_AGENT_MERGE_PATH is not set)")
         else:
             head = env("HEAD_SHA")
             refusal = direct_merge_refusal(context, head)
