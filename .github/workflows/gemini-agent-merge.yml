@@ -1,6 +1,7 @@
 name: '🤖 Gemini Agent Merge (preview)'
 
-# Opt-in preview engine, used only when the consumer sets vars.GEMINI_ENGINE to 'agent'.
+# The default engine: used when the consumer's vars.GEMINI_ENGINE is unset or 'agent' (any other
+# value, 'cli' being the documented one, selects the gemini-cli workflows).
 # Same interface and the same deterministic gates
 # as gemini-merge.yml, but the merge decision runs on the Gemini API's managed agent (see
 # actions/gemini-agent) instead of gemini-cli.
@@ -12,11 +13,11 @@ name: '🤖 Gemini Agent Merge (preview)'
 # - The agent merges only with the merge tool; there is no `gh` fallback.
 # - The same command prompt (.github/commands/pr-merge.toml), with a short section appended that
 #   describes this environment.
-# - Opt-in, with vars.GEMINI_AGENT_MERGE_PATH set to 'direct': a clean merge (the review job
+# - With vars.GEMINI_AGENT_MERGE_PATH unset or 'direct', a clean merge (the review job
 #   approved the head, no project outcome failed, no extra instructions) gets one more prompt
 #   section, the direct merge path: merge without repeating the review. build_request.py makes
-#   that choice from the Input Data; it saves tokens and is not a gate. Unset or 'full', every
-#   merge repeats the review; a later release makes 'direct' the default. A merge-only command
+#   that choice from the Input Data; it saves tokens and is not a gate. With 'full', every
+#   merge repeats the review; any other value fails the job. A merge-only command
 #   (the `merge_only` input) hands over no review summary: on the direct path the review
 #   account's standing approval of the head commit, read from the pull request, takes its place.
 
