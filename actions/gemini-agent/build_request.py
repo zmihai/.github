@@ -171,7 +171,9 @@ SHALLOW_FETCH = (
 SHALLOW_HISTORY = (
     "Only the last {depth} commits of the pull request and of `origin/{base}` are there, and no other\n"
     "  branch. If `git merge-base HEAD \"origin/{base}\"` prints nothing, run\n"
-    "  `git fetch -q --no-tags --deepen 500 origin \"pull/{pr}/head\" \"{base}\"` and try again."
+    "  `git fetch -q --no-tags --deepen 500 origin \"pull/{pr}/head\" \"{base}\"` and try again; if it still\n"
+    "  prints nothing, run `git fetch -q --no-tags --unshallow origin \"pull/{pr}/head\" \"{base}\"` for the\n"
+    "  whole history, and say so in your reply if there is still no merge base."
 )
 
 
