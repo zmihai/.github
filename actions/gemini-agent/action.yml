@@ -47,6 +47,10 @@ inputs:
     description: "Merge runs only. 'direct': when the review job approved the head (or, on a merge-only command, the reviewer_login account's standing approval of the head is on the pull request) and no project outcome failed, the agent is told to merge without repeating the review. 'full': the agent always repeats the review before merging. Empty: the same as 'direct'."
     required: false
     default: ''
+  clone:
+    description: "How the pull request's code reaches the sandbox. 'full': the API clones the whole repository, with all of its history, before the run starts. 'shallow': the agent fetches only the pull request head and its base, 50 commits deep, as its first step; for a large repository, whose full clone can outlast the request that starts the run. Empty: the same as 'full'."
+    required: false
+    default: ''
   reviewer_login:
     description: "Merge runs on the 'direct' merge path only. The account the review job submits reviews as. When the caller hands over no review summary (a merge-only command), that account's standing approval of the head commit is read from the pull request and takes its place. Empty: no such lookup. Pass it only when no review job ran: an empty summary from a review job that did run must not be replaced."
     required: false
@@ -180,6 +184,7 @@ runs:
         CONTEXT_FILE: '${{ inputs.context_file }}'
         PROMPT_ARGS: '${{ inputs.prompt_args }}'
         MERGE_PATH: '${{ inputs.merge_path }}'
+        CLONE: '${{ inputs.clone }}'
         REVIEWER_LOGIN: '${{ inputs.reviewer_login }}'
         GH_TOKEN: '${{ inputs.github_token }}'
         GIT_TOKEN: '${{ inputs.git_token }}'

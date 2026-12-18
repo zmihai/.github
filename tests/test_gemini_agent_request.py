@@ -207,6 +207,108 @@ def test_full_setting_is_reported_whatever_the_input_data(tmp_path):
     assert "Merge path: full (set by GEMINI_AGENT_MERGE_PATH)" in result.stdout.splitlines()
 
 
+@pytest.mark.parametrize("mode", ["review", "merge"])
+@pytest.mark.parametrize("setting", [None, "", "full"])
+def test_an_unset_or_full_clone_keeps_the_repository_source(tmp_path, mode, setting):
+    result, request = build(tmp_path, mode, CLONE=setting)
+    assert result.returncode == 0, result.stderr
+    body = json.loads(request.read_text(encoding="utf-8"))
+    assert body["environment"]["sources"] == [
+        {"type": "repository", "source": "https://github.com/octo/demo", "target": "/workspace/repo"}
+    ]
+    assert "Clone: full" in result.stdout.splitlines()
+    assert "The repository is cloned at /workspace/repo on its default branch." in body["input"]
+    assert "git init" not in body["input"]
+    assert "--depth" not in body["input"]
+
+
+@pytest.mark.parametrize("mode", ["review", "merge"])
+def test_a_shallow_clone_names_no_source_and_tells_the_agent_to_fetch(tmp_path, mode):
+    result, request = build(tmp_path, mode, CLONE="shallow")
+    assert result.returncode == 0, result.stderr
+    body = json.loads(request.read_text(encoding="utf-8"))
+    # No source: the request that starts the run has nothing to clone and nothing to wait for.
+    assert set(body["environment"]) == {"type", "network"}
+    assert body["environment"]["type"] == "remote"
+    # The sandbox still reaches github.com with the token, or the fetch could not work.
+    assert body["environment"]["network"]["allowlist"][0] == {
+        "domain": "github.com",
+        "transform": {"Authorization": "Basic Z2l0LWF1dGg="},
+    }
+    assert "Clone: shallow" in result.stdout.splitlines()
+    fetch = (
+        'git init -q /workspace/repo && cd /workspace/repo && git remote add origin "https://github.com/octo/demo.git" && '
+        f'git fetch -q --no-tags --depth 50 origin "pull/7/head:agent-{mode}-head" "main:refs/remotes/origin/main"'
+    )
+    assert f"`{fetch}`" in body["input"]
+    assert f"`cd /workspace/repo && git checkout -q agent-{mode}-head`, and confirm that HEAD is\n  {HEAD}." in body["input"]
+    assert '`git fetch -q --no-tags --deepen 500 origin "pull/7/head" "main"`' in body["input"]
+    assert "The repository is cloned at" not in body["input"]
+    assert "{" + "checkout" + "}" not in body["input"]
+    assert "Z2l0LWF1dGg=" not in body["input"]
+
+
+def test_the_shallow_fetch_really_checks_out_the_head(tmp_path):
+    """Runs the commands the prompt gives, against a local repository standing in for GitHub."""
+    def git(*args, cwd):
+        done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+                              cwd=cwd, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", ".", cwd=origin)
+    for number in range(60):
+        git("commit", "-q", "--allow-empty", "-m", f"base {number}", cwd=origin)
+    git("checkout", "-q", "-b", "topic", cwd=origin)
+    (origin / "change.txt").write_text("change\n", encoding="utf-8")
+    git("add", "change.txt", cwd=origin)
+    git("commit", "-q", "-m", "change", cwd=origin)
+    head = git("rev-parse", "HEAD", cwd=origin)
+    git("update-ref", "refs/pull/7/head", head, cwd=origin)
+    git("checkout", "-q", "main", cwd=origin)
+
+    result, request = build(tmp_path, "review", CLONE="shallow", HEAD_SHA=head)
+    assert result.returncode == 0, result.stderr
+    prompt = json.loads(request.read_text(encoding="utf-8"))["input"]
+    commands = [line.strip().strip("`") for line in prompt.splitlines() if line.strip().startswith("`git init -q /workspace/repo")]
+    assert len(commands) == 1
+    sandbox = tmp_path / "sandbox"
+    script = commands[0].replace("/workspace/repo", str(sandbox)).replace("https://github.com/octo/demo.git", f"file://{origin}")
+    script += f" && cd {sandbox} && git checkout -q agent-review-head"
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert git("rev-parse", "HEAD", cwd=sandbox) == head
+    # The head commit and the 50 newest of the 60 base commits: the history is cut.
+    assert git("rev-list", "--count", "HEAD", cwd=sandbox) == "51"
+    assert git("merge-base", "HEAD", "origin/main", cwd=sandbox) == git("rev-parse", "main", cwd=origin)
+    assert git("diff", "--name-only", "origin/main...HEAD", cwd=sandbox) == "change.txt"
+
+
+def test_an_unknown_clone_setting_is_refused(tmp_path):
+    result, request = build(tmp_path, "review", CLONE="sparse")
+    assert result.returncode != 0
+    assert "CLONE must be one of full, shallow (or empty), got 'sparse'" in result.stderr
+    assert not request.exists()
+
+
+@pytest.mark.parametrize("name", ["gemini-agent-review.yml", "gemini-agent-merge.yml"])
+def test_the_clone_variable_reaches_the_builder(name):
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    steps = [step for job in workflow["jobs"].values() for step in job["steps"] if step.get("uses") == "$/actions/gemini-agent"]
+    assert len(steps) == 1
+    assert steps[0]["with"]["clone"] == "${{ vars.GEMINI_AGENT_CLONE }}"
+
+    action = yaml.safe_load((ROOT / "actions" / "gemini-agent" / "action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["clone"]["default"] == ""
+    steps = [step for step in action["runs"]["steps"] if "CLONE" in step.get("env", {})]
+    assert [step["env"]["CLONE"] for step in steps] == ["${{ inputs.clone }}"]
+    assert 'python3 -I "${ACTION_PATH}/build_request.py"' in steps[0]["run"]
+
+
 def test_the_repository_variable_reaches_the_builder():
     import yaml
 

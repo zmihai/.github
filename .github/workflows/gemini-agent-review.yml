@@ -160,6 +160,7 @@ jobs:
           expected_head_sha: '${{ inputs.ref || github.event.pull_request.head.sha }}'
           context_file: '${{ runner.temp }}/gemini-context.json'
           prompt_args: '--repository=${{ github.repository }} --pr=${{ inputs.issue_number }}'
+          clone: '${{ vars.GEMINI_AGENT_CLONE }}'
           github_token: '${{ steps.mint_identity_token.outputs.token || github.token }}'
           gemini_api_key: '${{ secrets.GEMINI_API_KEY }}'
 

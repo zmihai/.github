@@ -34,9 +34,7 @@ COMMON_NOTES = """
 """
 
 REVIEW_NOTES = """
-- The repository is cloned at /workspace/repo on its default branch. Before reviewing, run in it:
-  `git fetch origin "pull/{pr}/head:agent-review-head" "{base}"` then
-  `git checkout agent-review-head`, and confirm that HEAD is {head}. Read the surrounding code
+- {checkout} Read the surrounding code
   of every changed file before judging the change. Where it is practical, open a changed
   source file itself instead of judging it from the diff alone; lock files, generated files
   and files whose only change is a version number can be judged from the diff. You may run
@@ -66,11 +64,7 @@ REVIEW_NOTES = """
 """
 
 MERGE_NOTES = """
-- The repository is cloned at /workspace/repo on its default branch. A merge that needs no
-  remediation does not use it: decide from the Input Data and `pull_request_read`, and run no
-  shell command. Only when you carry out Step 2.5, or cannot judge a change without the
-  surrounding code, run in it: `git fetch -q origin "pull/{pr}/head:agent-merge-head" "{base}"`
-  then `git checkout -q agent-merge-head`, and confirm that HEAD is {head}.
+- {checkout}
 - Keep command output short, because all of it stays in your context for the rest of the run.
   Send the output of installs, builds and test runs to a file and print only the exit status and
   the end of the file, like
@@ -142,6 +136,60 @@ is therefore done, and its result is the Review Summary in the Input Data.
   with OUTCOME: APPROVED_NOT_MERGED.
 - The pull request description in the Input Data may have been cut short for this path.
 """
+
+
+# How the pull request's code reaches the sandbox. 'full': the API clones the whole repository,
+# every branch and all of its history, before the run starts, and the request that starts the run
+# waits for that clone. 'shallow': the request names no repository, and the agent fetches the
+# pull request head and its base itself, SHALLOW_DEPTH commits deep.
+CLONE_MODES = ("full", "shallow")
+SHALLOW_DEPTH = 50
+CHECKOUT = {
+    ("review", "full"): """The repository is cloned at /workspace/repo on its default branch. Before reviewing, run in it:
+  `git fetch origin "pull/{pr}/head:agent-review-head" "{base}"` then
+  `git checkout agent-review-head`, and confirm that HEAD is {head}.""",
+    ("merge", "full"): """The repository is cloned at /workspace/repo on its default branch. A merge that needs no
+  remediation does not use it: decide from the Input Data and `pull_request_read`, and run no
+  shell command. Only when you carry out Step 2.5, or cannot judge a change without the
+  surrounding code, run in it: `git fetch -q origin "pull/{pr}/head:agent-merge-head" "{base}"`
+  then `git checkout -q agent-merge-head`, and confirm that HEAD is {head}.""",
+    ("review", "shallow"): """The sandbox holds no copy of the repository yet. Before reviewing, run:
+  `{fetch}`
+  then `cd /workspace/repo && git checkout -q agent-review-head`, and confirm that HEAD is
+  {head}. {history}""",
+    ("merge", "shallow"): """The sandbox holds no copy of the repository. A merge that needs no remediation does not need
+  one: decide from the Input Data and `pull_request_read`, and run no shell command. Only when
+  you carry out Step 2.5, or cannot judge a change without the surrounding code, run:
+  `{fetch}`
+  then `cd /workspace/repo && git checkout -q agent-merge-head`, and confirm that HEAD is
+  {head}. {history}""",
+}
+SHALLOW_FETCH = (
+    'git init -q /workspace/repo && cd /workspace/repo && git remote add origin "https://github.com/{repository}.git" && '
+    'git fetch -q --no-tags --depth {depth} origin "pull/{pr}/head:agent-{mode}-head" "{base}:refs/remotes/origin/{base}"'
+)
+SHALLOW_HISTORY = (
+    "Only the last {depth} commits of the pull request and of `origin/{base}` are there, and no other\n"
+    "  branch. If `git merge-base HEAD \"origin/{base}\"` prints nothing, run\n"
+    "  `git fetch -q --no-tags --deepen 500 origin \"pull/{pr}/head\" \"{base}\"` and try again."
+)
+
+
+def clone_setting() -> str:
+    """Returns 'full' or 'shallow'. Not set means 'full'."""
+    mode = os.environ.get("CLONE", "")
+    if mode and mode not in CLONE_MODES:
+        sys.exit(f"CLONE must be one of {', '.join(CLONE_MODES)} (or empty), got {mode!r}")
+    return mode or "full"
+
+
+def checkout_note(mode: str, clone: str) -> str:
+    values = {"pr": env("PULL_REQUEST_NUMBER"), "base": env("BASE_REF"), "head": env("HEAD_SHA")}
+    if clone == "shallow":
+        values.update(repository=env("REPOSITORY"), depth=SHALLOW_DEPTH, mode=mode)
+        values["fetch"] = SHALLOW_FETCH.format(**values)
+        values["history"] = SHALLOW_HISTORY.format(**values)
+    return CHECKOUT[(mode, clone)].format(**values)
 
 
 def merge_path_setting() -> str:
@@ -376,11 +424,14 @@ def main() -> None:
             shorten_description(context)
     prompt = prompt.replace(PLACEHOLDER, json.dumps(context, indent=2, ensure_ascii=False))
 
+    clone = clone_setting()
+    print(f"Clone: {clone}")
     notes = COMMON_NOTES
+    checkout = checkout_note(mode, clone)
     if mode == "review":
-        notes += REVIEW_NOTES.format(pr=env("PULL_REQUEST_NUMBER"), base=env("BASE_REF"), head=env("HEAD_SHA"))
+        notes += REVIEW_NOTES.format(checkout=checkout, head=env("HEAD_SHA"))
     else:
-        notes += MERGE_NOTES.format(pr=env("PULL_REQUEST_NUMBER"), base=env("BASE_REF"), head=env("HEAD_SHA"))
+        notes += MERGE_NOTES.format(checkout=checkout, head=env("HEAD_SHA"))
         if direct:
             notes += DIRECT_NOTES.format(head=env("HEAD_SHA"))
     prompt = f"{prompt.rstrip()} {env('PROMPT_ARGS', allow_empty=True)}\n\n-----\n{notes}"
@@ -409,11 +460,11 @@ def main() -> None:
         # Remediation installs dependencies and runs the project's checks, as the runner did.
         allowlist.append({"domain": "*"})
     request["tools"] = [{"type": "code_execution"}, mcp]
-    request["environment"] = {
-        "type": "remote",
-        "sources": [{"type": "repository", "source": f"https://github.com/{env('REPOSITORY')}", "target": "/workspace/repo"}],
-        "network": {"allowlist": allowlist},
-    }
+    request["environment"] = {"type": "remote", "network": {"allowlist": allowlist}}
+    if clone == "full":
+        request["environment"]["sources"] = [
+            {"type": "repository", "source": f"https://github.com/{env('REPOSITORY')}", "target": "/workspace/repo"}
+        ]
 
     with open(env("REQUEST_FILE"), "w", encoding="utf-8") as handle:
         json.dump(request, handle)
