@@ -169,7 +169,7 @@ SHALLOW_FETCH = (
     'git fetch -q --no-tags --depth {depth} origin "pull/{pr}/head:agent-{mode}-head" "refs/heads/{base}:refs/remotes/origin/{base}"'
 )
 SHALLOW_HISTORY = (
-    "The history of the pull request and of `origin/{base}` is at most {depth} commits deep, and no\n"
+    "The pull request and `origin/{base}` were each fetched at most {depth} commits deep, and no\n"
     "  other branch is there. With a history cut like this, `git merge-base` can print a commit that is\n"
     "  not the real merge base, and a `git diff` against `origin/{base}` can then list changes that\n"
     "  are not the pull request's: take the list of changed files and the diff from\n"
