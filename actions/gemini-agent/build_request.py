@@ -166,14 +166,18 @@ CHECKOUT = {
 }
 SHALLOW_FETCH = (
     'git init -q /workspace/repo && cd /workspace/repo && git remote add origin "https://github.com/{repository}.git" && '
-    'git fetch -q --no-tags --depth {depth} origin "pull/{pr}/head:agent-{mode}-head" "{base}:refs/remotes/origin/{base}"'
+    'git fetch -q --no-tags --depth {depth} origin "pull/{pr}/head:agent-{mode}-head" "refs/heads/{base}:refs/remotes/origin/{base}"'
 )
 SHALLOW_HISTORY = (
     "Only the last {depth} commits of the pull request and of `origin/{base}` are there, and no other\n"
-    "  branch. If `git merge-base HEAD \"origin/{base}\"` prints nothing, run\n"
-    "  `git fetch -q --no-tags --deepen 500 origin \"pull/{pr}/head\" \"{base}\"` and try again; if it still\n"
-    "  prints nothing, run `git fetch -q --no-tags --unshallow origin \"pull/{pr}/head\" \"{base}\"` for the\n"
-    "  whole history, and say so in your reply if there is still no merge base."
+    "  branch. With the history cut like this, `git diff` and `git merge-base` against `origin/{base}`\n"
+    "  can name changes that are not the pull request's: take the list of changed files and the diff\n"
+    "  from `pull_request_read`, and use this checkout to read the code around them. If you do need\n"
+    "  the merge base and `git merge-base HEAD \"origin/{base}\"` prints nothing, run\n"
+    "  `git fetch -q --no-tags --deepen 500 origin \"pull/{pr}/head\" \"refs/heads/{base}\"` and try again; if it\n"
+    "  still prints nothing, run\n"
+    "  `git fetch -q --no-tags --unshallow origin \"pull/{pr}/head\" \"refs/heads/{base}\"` for the whole\n"
+    "  history, and say so in your reply if there is still no merge base."
 )
 
 

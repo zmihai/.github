@@ -241,12 +241,14 @@ def test_a_shallow_clone_names_no_source_and_tells_the_agent_to_fetch(tmp_path, 
     assert "Clone: shallow" in result.stdout.splitlines()
     fetch = (
         'git init -q /workspace/repo && cd /workspace/repo && git remote add origin "https://github.com/octo/demo.git" && '
-        f'git fetch -q --no-tags --depth 50 origin "pull/7/head:agent-{mode}-head" "main:refs/remotes/origin/main"'
+        f'git fetch -q --no-tags --depth 50 origin "pull/7/head:agent-{mode}-head" "refs/heads/main:refs/remotes/origin/main"'
     )
     assert f"`{fetch}`" in body["input"]
     assert f"`cd /workspace/repo && git checkout -q agent-{mode}-head`, and confirm that HEAD is\n  {HEAD}." in body["input"]
-    assert '`git fetch -q --no-tags --deepen 500 origin "pull/7/head" "main"`' in body["input"]
-    assert '`git fetch -q --no-tags --unshallow origin "pull/7/head" "main"`' in body["input"]
+    assert '`git fetch -q --no-tags --deepen 500 origin "pull/7/head" "refs/heads/main"`' in body["input"]
+    assert '`git fetch -q --no-tags --unshallow origin "pull/7/head" "refs/heads/main"`' in body["input"]
+    # The cut history can misreport what changed, so the diff is taken from the pull request.
+    assert "take the list of changed files and the diff\n  from `pull_request_read`" in body["input"]
     assert "The repository is cloned at" not in body["input"]
     assert "{" + "checkout" + "}" not in body["input"]
     assert "Z2l0LWF1dGg=" not in body["input"]
@@ -272,6 +274,8 @@ def test_the_shallow_fetch_really_checks_out_the_head(tmp_path):
     head = git("rev-parse", "HEAD", cwd=origin)
     git("update-ref", "refs/pull/7/head", head, cwd=origin)
     git("checkout", "-q", "main", cwd=origin)
+    # A tag with the base branch's name, on another commit: the fetch must take the branch.
+    git("update-ref", "refs/tags/main", git("rev-parse", "HEAD~30", cwd=origin), cwd=origin)
 
     result, request = build(tmp_path, "review", CLONE="shallow", HEAD_SHA=head)
     assert result.returncode == 0, result.stderr
@@ -286,7 +290,7 @@ def test_the_shallow_fetch_really_checks_out_the_head(tmp_path):
     assert git("rev-parse", "HEAD", cwd=sandbox) == head
     # The head commit and the 50 newest of the 60 base commits: the history is cut.
     assert git("rev-list", "--count", "HEAD", cwd=sandbox) == "51"
-    assert git("merge-base", "HEAD", "origin/main", cwd=sandbox) == git("rev-parse", "main", cwd=origin)
+    assert git("merge-base", "HEAD", "origin/main", cwd=sandbox) == git("rev-parse", "refs/heads/main", cwd=origin)
     assert git("diff", "--name-only", "origin/main...HEAD", cwd=sandbox) == "change.txt"
     # The two fallbacks the prompt names, as written there.
     fallbacks = [line.strip() for line in prompt.splitlines() if "--deepen 500" in line or "--unshallow" in line]
@@ -303,7 +307,7 @@ def test_the_shallow_fetch_really_checks_out_the_head(tmp_path):
         assert subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=tiny, capture_output=True, text=True).stdout == ""
         done = subprocess.run(["bash", "-c", fallback], cwd=tiny, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-        assert git("merge-base", "HEAD", "origin/main", cwd=tiny) == git("rev-parse", "main", cwd=origin)
+        assert git("merge-base", "HEAD", "origin/main", cwd=tiny) == git("rev-parse", "refs/heads/main", cwd=origin)
         assert git("rev-list", "--count", "HEAD", cwd=tiny) == commits
     assert git("rev-parse", "--is-shallow-repository", cwd=tiny) == "false"
 
