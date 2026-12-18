@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   ci:
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'php'
       language-version: '8.4'
@@ -97,7 +97,7 @@ permissions:
 
 jobs:
   security:
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       scan-dependencies: true
       scan-code: true
@@ -147,7 +147,7 @@ It validates the trigger (non-fork `pull_request` events; `issues` opened/reopen
 ```yaml
 jobs:
   guard:
-    uses: zmihai/.github/.github/workflows/reusable-gemini-guard.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-gemini-guard.yml@v1.1.0
 
   ci:
     needs: guard
@@ -155,7 +155,7 @@ jobs:
       needs.guard.outputs.proceed == 'true' &&
       needs.guard.outputs.is_pr == 'true' &&
       needs.guard.outputs.is_fork == 'false'
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'javascript'
       language-version: '20'
@@ -232,7 +232,7 @@ It runs when the consumer repository's variable `GEMINI_ENGINE` is unset or `age
 - `GEMINI_AGENT_REVIEW_MODEL`: Review model. Defaults to `gemini-4-hydrogen`.
 - `GEMINI_AGENT_MERGE_MODEL`: Merge model. Defaults to `gemini-4-hydrogen`.
 - `GEMINI_AGENT_MERGE_PATH`: Unset or `direct`, a clean merge skips the second review (see below). Set to `full`, every merge run repeats the review first. A value other than `direct` or `full` fails the merge job. (From v0.17.1 to v0.19.0, unset meant `full`.)
-- `GEMINI_AGENT_CLONE`: Unset or `full`, the API clones the whole repository with all of its history before the run starts, and the request that starts the run waits for that clone (it is given two minutes). Set to `shallow`, the request names no repository and the agent fetches only the pull request head and its base branch, 50 commits deep: a review does so as its first step, a merge only when it needs the code (remediation, or a change it cannot judge without the surrounding code). Meant for a large repository, where the full clone is slow. A value other than `full` or `shallow` fails the job. Opt-in while it is being tried.
+- `GEMINI_AGENT_CLONE`: Unset or `full`, the API clones the whole repository with all of its history before the run starts, and the request that starts the run waits for that clone (it is given two minutes). Set to `shallow`, the request names no repository and the agent fetches only the pull request head and its base branch, 50 commits deep: a review does so as its first step, a merge only when it needs the code (remediation, or a change it cannot judge without the surrounding code). Meant for a large repository, where the full clone is slow. A value other than `full` or `shallow` fails the job. New in v1.1.0, and opt-in while it is being tried.
 - `GEMINI_API_KEY` (secret): Required. This engine does not use Vertex AI or `GOOGLE_API_KEY`. For Dependabot pull requests the key must also exist as a Dependabot secret.
 
 What differs from the Gemini CLI engine:
@@ -271,7 +271,7 @@ Sets up Node.js environment with caching and automatic dependency installation.
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: zmihai/.github/actions/setup-node-env@v1.0.0
+  - uses: zmihai/.github/actions/setup-node-env@v1.1.0
     with:
       node-version: '20'
       cache: 'npm'
@@ -293,7 +293,7 @@ Sets up PHP environment with composer caching and automatic dependency installat
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: zmihai/.github/actions/setup-php-env@v1.0.0
+  - uses: zmihai/.github/actions/setup-php-env@v1.1.0
     with:
       php-version: '8.2'
       extensions: 'gd, intl, zip'
@@ -315,7 +315,7 @@ Sets up Python environment with pip caching and automatic dependency installatio
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: zmihai/.github/actions/setup-python-env@v1.0.0
+  - uses: zmihai/.github/actions/setup-python-env@v1.1.0
     with:
       python-version: '3.11'
 ```
@@ -340,7 +340,7 @@ Sets up a JDK (Temurin by default) and auto-detects the build tool (Maven via `p
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: zmihai/.github/actions/setup-java-env@v1.0.0
+  - uses: zmihai/.github/actions/setup-java-env@v1.1.0
     with:
       java-version: '21'
       distribution: 'temurin'
@@ -402,7 +402,7 @@ concurrency:
 jobs:
   ci_project_a:
     name: CI - Project A
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'python'
       language-version: '3.11'
@@ -410,7 +410,7 @@ jobs:
 
   security_project_a:
     name: Security - Project A
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       language: 'python'
       language-version: '3.11'
@@ -418,7 +418,7 @@ jobs:
 
   ci_project_b:
     name: CI - Project B
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'javascript'
       language-version: '20'
@@ -426,7 +426,7 @@ jobs:
 
   security_project_b:
     name: Security - Project B
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       language: 'javascript'
       language-version: '20'
@@ -469,7 +469,7 @@ jobs:
   gemini_merge:
     name: Gemini Merge
     needs: aggregate
-    uses: zmihai/.github/.github/workflows/gemini-merge.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/gemini-merge.yml@v1.1.0
     with:
       pull_request_number: ${{ github.event.pull_request.number }}
       projects: ${{ needs.aggregate.outputs.projects_json }}
@@ -499,13 +499,13 @@ permissions:
 
 jobs:
   ci:
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'php'
       language-version: '8.5'
 
   security:
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       language: 'php'
       language-version: '8.5'
@@ -534,13 +534,13 @@ permissions:
 
 jobs:
   ci:
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'python'
       language-version: '3.13'
 
   security:
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       language: 'python'
       language-version: '3.13'
@@ -569,7 +569,7 @@ permissions:
 
 jobs:
   ci:
-    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-ci.yml@v1.1.0
     with:
       language: 'java'
       language-version: '21'
@@ -577,7 +577,7 @@ jobs:
       extensions: 'protobuf-compiler'
 
   security:
-    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.0.0
+    uses: zmihai/.github/.github/workflows/reusable-security-scan.yml@v1.1.0
     with:
       language: 'java'
       language-version: '21'
@@ -596,15 +596,15 @@ jobs:
 ### Using Reusable Workflows
 
 1. In your repository, create a workflow file (e.g., `.github/workflows/ci.yml`)
-2. Reference reusable workflows using `uses: zmihai/.github/.github/workflows/<name>.yml@v1.0.0`
-3. Reference composite actions using `uses: zmihai/.github/actions/<name>@v1.0.0`
+2. Reference reusable workflows using `uses: zmihai/.github/.github/workflows/<name>.yml@v1.1.0`
+3. Reference composite actions using `uses: zmihai/.github/actions/<name>@v1.1.0`
 4. Pass required inputs and secrets
 
 ---
 
 ## 📚 Best Practices
 
-1. **Pin versions**: Use specific tags (like `@v1.0.0`) or commit SHAs in production.
+1. **Pin versions**: Use specific tags (like `@v1.1.0`) or commit SHAs in production.
 2. **Security**: Use GitHub Secrets for all sensitive information.
 3. **Testing**: Test workflow changes in a separate branch before merging to master
 4. **Documentation**: Keep this README updated when adding new workflows or actions
