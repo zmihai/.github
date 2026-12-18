@@ -1366,10 +1366,17 @@ def test_a_start_still_refused_after_the_last_attempt_fails_the_step(tmp_path):
     [
         # Any other refusal or failure is final.
         ("", '{"error": {"code": "permission_denied"}, "status_code": 403}', 1),
-        ("", '{"error": {"code": "internal"}, "status_code": 500}', 1),
+        ("", '{"error": {"code": "not_implemented"}, "status_code": 501}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": "500"}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 500.0}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 5000}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 500}', 124),
         ("", '{"error": {"code": "x"}, "status_code": 4290}', 1),
         ("", '{"error": {"code": "x"}, "status_code": "429"}', 1),
-        ("", '{"error": {"status_code": 429}, "status_code": 500}', 1),
+        ("", '{"error": {"status_code": 429}, "status_code": 400}', 1),
+        ("", '{"error": {"status_code": 500}, "status_code": 400}', 1),
+        # A start that returned an ID is a run, whatever else the API said.
+        ('"run-123"\n', '{"error": {"code": "internal"}, "status_code": 500}', 1),
         ("", 'warning: something\n' + RATE_LIMITED % ("19", "19"), 1),
         ("", RATE_LIMITED % ("19", "19") + "\nwarning: something", 1),
         ("", RATE_LIMITED % ("19", "19"), 0),
@@ -1400,6 +1407,39 @@ def test_other_start_failures_are_not_tried_again(tmp_path, answer):
     # The CLI's message is in the log once, not again from the exit trap.
     if answer[1]:
         assert result.stderr.count(answer[1]) == 1
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_a_server_error_at_the_start_is_tried_again_after_twenty_seconds(tmp_path, status):
+    answer = ("", '{"error": {"code": "api_error", "message": "Internal error encountered."}, "status_code": %d}' % status, 1)
+    result, calls, waits = start_step(tmp_path, [answer, STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert calls.count("agent run") == 2
+    assert waits == [20]
+    assert "::warning::The Gemini API answered the start request with a server error; trying again in 20 seconds (attempt 1 of 4)." in result.stdout
+    assert "rate limit" not in result.stdout
+    assert result.stderr == answer[1]
+
+
+def test_server_errors_at_the_start_stop_after_the_last_attempt(tmp_path):
+    answer = ("", '{"error": {"code": "api_error"}, "status_code": 500}', 1)
+    result, calls, waits = start_step(tmp_path, [answer] * 5)
+
+    assert result.returncode == 1
+    assert calls == ["agent run"] * 4
+    assert waits == [20, 20, 20]
+    assert "::error::The agent run did not start cleanly (exit 1)." in result.stdout
+
+
+def test_a_server_error_and_a_rate_limit_each_get_their_own_wait_and_words(tmp_path):
+    error = ("", '{"error": {"code": "api_error"}, "status_code": 503}', 1)
+    result, _, waits = start_step(tmp_path, [error, refused(), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [20, 19]
+    assert "server error; trying again in 20 seconds (attempt 1 of 4)" in result.stdout
+    assert "rate limit; trying again in 19 seconds (attempt 2 of 4)" in result.stdout
 
 
 def test_a_start_that_returned_an_id_and_failed_is_cancelled(tmp_path):
@@ -1785,7 +1825,7 @@ def test_no_start_is_sent_when_the_wait_itself_used_up_the_time(tmp_path):
 
     assert result.returncode == 1
     assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
-    assert "::error::No time is left to start the agent run after waiting for the rate limit." in result.stdout
+    assert "::error::No time is left to start the agent run after waiting to try again." in result.stdout
 
 
 def test_a_stalled_retry_parser_cannot_hold_up_a_cancel(tmp_path):

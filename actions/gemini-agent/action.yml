@@ -307,7 +307,9 @@ runs:
         # A start the API refuses for its rate limit (HTTP 429) created no run, so it is tried
         # again after the wait the API names, at most START_ATTEMPTS times in all and only while
         # the deadline leaves room for the start request. The limit is per Google Cloud project, and
-        # runs on several repositories that share a key can meet it together. Any other failure is final.
+        # runs on several repositories that share a key can meet it together. A start the API
+        # answers with a server error (HTTP 500, 502, 503 or 504) and no ID is tried again the
+        # same way, after 20 seconds: the API names no wait for those. Any other failure is final.
         attempt=0
         while true; do
           attempt="$(( attempt + 1 ))"
@@ -340,8 +342,9 @@ runs:
             break
           fi
           # Only the CLI's refusal (exit 1) with no ID, whose whole message is a JSON object with a
-          # top-level HTTP status of 429. A start request that failed after returning an ID keeps
-          # it, so cleanup cancels the run; a timed-out request may have started one.
+          # top-level HTTP status of 429, 500, 502, 503 or 504. A start request that failed after
+          # returning an ID keeps it, so cleanup cancels the run; a timed-out request may have
+          # started one. The answer is the wait in seconds and which of the two it was.
           retry_in=''
           if (( start_rc == 1 )) && [[ -z "${interaction_id}" ]]; then
             # In the background like every wait here, so that a cancel signal is not held up.
@@ -359,25 +362,34 @@ runs:
         except (OSError, ValueError):
             sys.exit(0)
         status = refusal.get("status_code") if isinstance(refusal, dict) else None
+        if type(status) is int and status in (500, 502, 503, 504):
+            print("20 error")
+            sys.exit(0)
         if type(status) is not int or status != 429:
             sys.exit(0)
         nested = refusal.get("error")
         messages = [refusal.get("message"), nested.get("message") if isinstance(nested, dict) else None]
         named = next((m for m in (re.search(r"retry in ([0-9]+)s", text) for text in messages if isinstance(text, str)) if m), None)
         seconds = 30 if named is None else 90 if len(named.group(1)) > 6 else int(named.group(1))
-        print(min(max(seconds, 1), 90))
+        print(min(max(seconds, 1), 90), "limit")
         ' "${start_errors}" > "${retry_file}" &
             child_pid="$!"
             wait "${child_pid}"
             child_pid=''
             retry_in="$(< "${retry_file}")"
           fi
+          retry_why="${retry_in#* }"
+          retry_in="${retry_in%% *}"
           now="$(date +%s)"
           if [[ -z "${retry_in}" ]] || (( attempt >= START_ATTEMPTS )) || (( now + retry_in + 120 > deadline )); then
             echo "::error::The agent run did not start cleanly (exit ${start_rc})."
             exit 1
           fi
-          echo "::warning::The Gemini API refused to start the run for its rate limit; trying again in ${retry_in} seconds (attempt ${attempt} of ${START_ATTEMPTS})."
+          if [[ "${retry_why}" == 'error' ]]; then
+            echo "::warning::The Gemini API answered the start request with a server error; trying again in ${retry_in} seconds (attempt ${attempt} of ${START_ATTEMPTS})."
+          else
+            echo "::warning::The Gemini API refused to start the run for its rate limit; trying again in ${retry_in} seconds (attempt ${attempt} of ${START_ATTEMPTS})."
+          fi
           sleep "${retry_in}" &
           child_pid="$!"
           wait "${child_pid}"
@@ -385,7 +397,7 @@ runs:
           # The wait itself may have taken longer than asked.
           now="$(date +%s)"
           if (( now + 120 > deadline )); then
-            echo '::error::No time is left to start the agent run after waiting for the rate limit.'
+            echo '::error::No time is left to start the agent run after waiting to try again.'
             exit 1
           fi
         done
