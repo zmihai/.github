@@ -48,7 +48,7 @@ inputs:
     required: false
     default: ''
   clone:
-    description: "How the pull request's code reaches the sandbox. 'full': the API clones the whole repository, with all of its history, before the run starts. 'shallow': the agent fetches only the pull request head and its base, 50 commits deep, as its first step; for a large repository, whose full clone can outlast the request that starts the run. Empty: the same as 'full'."
+    description: "How the pull request's code reaches the sandbox. 'full': the API clones the whole repository, with all of its history, before the run starts. 'shallow': the request names no repository, and the agent is told to fetch only the pull request head and its base, 50 commits deep (a review as its first step, a merge only when it needs the code); for a large repository, whose full clone can outlast the request that starts the run. Empty: the same as 'full'."
     required: false
     default: ''
   reviewer_login:
