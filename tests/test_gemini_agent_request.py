@@ -216,6 +216,9 @@ def test_an_unset_or_full_clone_keeps_the_repository_source(tmp_path, mode, sett
     assert body["environment"]["sources"] == [
         {"type": "repository", "source": "https://github.com/octo/demo", "target": "/workspace/repo"}
     ]
+    # The order too: the request is the same bytes as before the shallow mode existed.
+    assert list(body["environment"]) == ["type", "sources", "network"]
+    assert '"environment": {"type": "remote", "sources": [{"type": "repository",' in request.read_text(encoding="utf-8")
     assert "Clone: full" in result.stdout.splitlines()
     assert "The repository is cloned at /workspace/repo on its default branch." in body["input"]
     assert "git init" not in body["input"]
@@ -228,7 +231,7 @@ def test_a_shallow_clone_names_no_source_and_tells_the_agent_to_fetch(tmp_path, 
     assert result.returncode == 0, result.stderr
     body = json.loads(request.read_text(encoding="utf-8"))
     # No source: the request that starts the run has nothing to clone and nothing to wait for.
-    assert set(body["environment"]) == {"type", "network"}
+    assert list(body["environment"]) == ["type", "network"]
     assert body["environment"]["type"] == "remote"
     # The sandbox still reaches github.com with the token, or the fetch could not work.
     assert body["environment"]["network"]["allowlist"][0] == {

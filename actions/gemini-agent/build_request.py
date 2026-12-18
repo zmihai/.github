@@ -460,11 +460,15 @@ def main() -> None:
         # Remediation installs dependencies and runs the project's checks, as the runner did.
         allowlist.append({"domain": "*"})
     request["tools"] = [{"type": "code_execution"}, mcp]
-    request["environment"] = {"type": "remote", "network": {"allowlist": allowlist}}
+    # The key order is kept as it was before the shallow mode, so that a full clone sends the
+    # same bytes as before.
+    environment = {"type": "remote"}
     if clone == "full":
-        request["environment"]["sources"] = [
+        environment["sources"] = [
             {"type": "repository", "source": f"https://github.com/{env('REPOSITORY')}", "target": "/workspace/repo"}
         ]
+    environment["network"] = {"allowlist": allowlist}
+    request["environment"] = environment
 
     with open(env("REQUEST_FILE"), "w", encoding="utf-8") as handle:
         json.dump(request, handle)
