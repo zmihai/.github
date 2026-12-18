@@ -232,6 +232,7 @@ It runs when the consumer repository's variable `GEMINI_ENGINE` is unset or `age
 - `GEMINI_AGENT_REVIEW_MODEL`: Review model. Defaults to `gemini-4-hydrogen`.
 - `GEMINI_AGENT_MERGE_MODEL`: Merge model. Defaults to `gemini-4-hydrogen`.
 - `GEMINI_AGENT_MERGE_PATH`: Unset or `direct`, a clean merge skips the second review (see below). Set to `full`, every merge run repeats the review first. A value other than `direct` or `full` fails the merge job. (From v0.17.1 to v0.19.0, unset meant `full`.)
+- `GEMINI_AGENT_CLONE`: Unset or `full`, the API clones the whole repository with all of its history before the run starts, and the request that starts the run waits for that clone (it is given two minutes). Set to `shallow`, the request names no repository and the agent fetches only the pull request head and its base branch, 50 commits deep: a review does so as its first step, a merge only when it needs the code (remediation, or a change it cannot judge without the surrounding code). Meant for a large repository, where the full clone is slow. A value other than `full` or `shallow` fails the job. Opt-in while it is being tried.
 - `GEMINI_API_KEY` (secret): Required. This engine does not use Vertex AI or `GOOGLE_API_KEY`. For Dependabot pull requests the key must also exist as a Dependabot secret.
 
 What differs from the Gemini CLI engine:

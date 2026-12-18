@@ -115,6 +115,10 @@ prompt, composite action, or template. The summary below is enough for orientati
   no review, so the review account's standing approval of the head commit is read from the
   pull request and held to the same checks. It is the default
   (`GEMINI_AGENT_MERGE_PATH` unset or `direct`); `full` repeats the review.
+  `GEMINI_AGENT_CLONE=shallow` (opt-in) sends no repository source: the agent is told to
+  fetch the pull request head and base itself, 50 commits deep (a review always, a merge
+  only when it needs the code), so the start request has no clone to wait for. Unset or
+  `full` keeps the API's full clone.
 - Repo-vars consulted: `APP_ID`/`APP_PRIVATE_KEY` (GitHub App identity),
   `GEMINI_*_MODEL`/`GEMINI_MODEL`, `GEMINI_CLI_VERSION`, `GEMINI_DEBUG`,
   `UPLOAD_ARTIFACTS`, and the GCP/Vertex vars (`GOOGLE_CLOUD_*`, `GCP_WIF_PROVIDER`,

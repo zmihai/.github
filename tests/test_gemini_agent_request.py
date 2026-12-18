@@ -207,6 +207,130 @@ def test_full_setting_is_reported_whatever_the_input_data(tmp_path):
     assert "Merge path: full (set by GEMINI_AGENT_MERGE_PATH)" in result.stdout.splitlines()
 
 
+@pytest.mark.parametrize("mode", ["review", "merge"])
+@pytest.mark.parametrize("setting", [None, "", "full"])
+def test_an_unset_or_full_clone_keeps_the_repository_source(tmp_path, mode, setting):
+    result, request = build(tmp_path, mode, CLONE=setting)
+    assert result.returncode == 0, result.stderr
+    body = json.loads(request.read_text(encoding="utf-8"))
+    assert body["environment"]["sources"] == [
+        {"type": "repository", "source": "https://github.com/octo/demo", "target": "/workspace/repo"}
+    ]
+    # The order too: the request is the same bytes as before the shallow mode existed.
+    assert list(body["environment"]) == ["type", "sources", "network"]
+    assert '"environment": {"type": "remote", "sources": [{"type": "repository",' in request.read_text(encoding="utf-8")
+    assert "Clone: full" in result.stdout.splitlines()
+    assert "The repository is cloned at /workspace/repo on its default branch." in body["input"]
+    assert "git init" not in body["input"]
+    assert "--depth" not in body["input"]
+
+
+@pytest.mark.parametrize("mode", ["review", "merge"])
+def test_a_shallow_clone_names_no_source_and_tells_the_agent_to_fetch(tmp_path, mode):
+    result, request = build(tmp_path, mode, CLONE="shallow")
+    assert result.returncode == 0, result.stderr
+    body = json.loads(request.read_text(encoding="utf-8"))
+    # No source: the request that starts the run has nothing to clone and nothing to wait for.
+    assert list(body["environment"]) == ["type", "network"]
+    assert body["environment"]["type"] == "remote"
+    # The sandbox still reaches github.com with the token, or the fetch could not work.
+    assert body["environment"]["network"]["allowlist"][0] == {
+        "domain": "github.com",
+        "transform": {"Authorization": "Basic Z2l0LWF1dGg="},
+    }
+    assert "Clone: shallow" in result.stdout.splitlines()
+    fetch = (
+        'git init -q /workspace/repo && cd /workspace/repo && git remote add origin "https://github.com/octo/demo.git" && '
+        f'git fetch -q --no-tags --depth 50 origin "pull/7/head:agent-{mode}-head" "main:refs/remotes/origin/main"'
+    )
+    assert f"`{fetch}`" in body["input"]
+    assert f"`cd /workspace/repo && git checkout -q agent-{mode}-head`, and confirm that HEAD is\n  {HEAD}." in body["input"]
+    assert '`git fetch -q --no-tags --deepen 500 origin "pull/7/head" "main"`' in body["input"]
+    assert '`git fetch -q --no-tags --unshallow origin "pull/7/head" "main"`' in body["input"]
+    assert "The repository is cloned at" not in body["input"]
+    assert "{" + "checkout" + "}" not in body["input"]
+    assert "Z2l0LWF1dGg=" not in body["input"]
+
+
+def test_the_shallow_fetch_really_checks_out_the_head(tmp_path):
+    """Runs the commands the prompt gives, against a local repository standing in for GitHub."""
+    def git(*args, cwd):
+        done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+                              cwd=cwd, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", ".", cwd=origin)
+    for number in range(60):
+        git("commit", "-q", "--allow-empty", "-m", f"base {number}", cwd=origin)
+    git("checkout", "-q", "-b", "topic", cwd=origin)
+    (origin / "change.txt").write_text("change\n", encoding="utf-8")
+    git("add", "change.txt", cwd=origin)
+    git("commit", "-q", "-m", "change", cwd=origin)
+    head = git("rev-parse", "HEAD", cwd=origin)
+    git("update-ref", "refs/pull/7/head", head, cwd=origin)
+    git("checkout", "-q", "main", cwd=origin)
+
+    result, request = build(tmp_path, "review", CLONE="shallow", HEAD_SHA=head)
+    assert result.returncode == 0, result.stderr
+    prompt = json.loads(request.read_text(encoding="utf-8"))["input"]
+    commands = [line.strip().strip("`") for line in prompt.splitlines() if line.strip().startswith("`git init -q /workspace/repo")]
+    assert len(commands) == 1
+    sandbox = tmp_path / "sandbox"
+    script = commands[0].replace("/workspace/repo", str(sandbox)).replace("https://github.com/octo/demo.git", f"file://{origin}")
+    script += f" && cd {sandbox} && git checkout -q agent-review-head"
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert git("rev-parse", "HEAD", cwd=sandbox) == head
+    # The head commit and the 50 newest of the 60 base commits: the history is cut.
+    assert git("rev-list", "--count", "HEAD", cwd=sandbox) == "51"
+    assert git("merge-base", "HEAD", "origin/main", cwd=sandbox) == git("rev-parse", "main", cwd=origin)
+    assert git("diff", "--name-only", "origin/main...HEAD", cwd=sandbox) == "change.txt"
+    # The two fallbacks the prompt names, as written there.
+    fallbacks = [line.strip() for line in prompt.splitlines() if "--deepen 500" in line or "--unshallow" in line]
+    deepen = fallbacks[0].split("`")[1]
+    unshallow = fallbacks[1].split("`")[1]
+    assert deepen.startswith("git fetch -q --no-tags --deepen 500 ") and unshallow.startswith("git fetch -q --no-tags --unshallow ")
+    for name, fallback, commits in (("deepened", deepen, "61"), ("whole", unshallow, "61")):
+        tiny = tmp_path / name
+        first = commands[0].replace("/workspace/repo", str(tiny)).replace("https://github.com/octo/demo.git", f"file://{origin}")
+        first = first.replace("--depth 50", "--depth 1")
+        assert subprocess.run(["bash", "-c", first], capture_output=True, text=True).returncode == 0
+        git("checkout", "-q", "agent-review-head", cwd=tiny)
+        # One commit deep, the two branches share nothing yet.
+        assert subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=tiny, capture_output=True, text=True).stdout == ""
+        done = subprocess.run(["bash", "-c", fallback], cwd=tiny, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert git("merge-base", "HEAD", "origin/main", cwd=tiny) == git("rev-parse", "main", cwd=origin)
+        assert git("rev-list", "--count", "HEAD", cwd=tiny) == commits
+    assert git("rev-parse", "--is-shallow-repository", cwd=tiny) == "false"
+
+
+def test_an_unknown_clone_setting_is_refused(tmp_path):
+    result, request = build(tmp_path, "review", CLONE="sparse")
+    assert result.returncode != 0
+    assert "CLONE must be one of full, shallow (or empty), got 'sparse'" in result.stderr
+    assert not request.exists()
+
+
+@pytest.mark.parametrize("name", ["gemini-agent-review.yml", "gemini-agent-merge.yml"])
+def test_the_clone_variable_reaches_the_builder(name):
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    steps = [step for job in workflow["jobs"].values() for step in job["steps"] if step.get("uses") == "$/actions/gemini-agent"]
+    assert len(steps) == 1
+    assert steps[0]["with"]["clone"] == "${{ vars.GEMINI_AGENT_CLONE }}"
+
+    action = yaml.safe_load((ROOT / "actions" / "gemini-agent" / "action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["clone"]["default"] == ""
+    steps = [step for step in action["runs"]["steps"] if "CLONE" in step.get("env", {})]
+    assert [step["env"]["CLONE"] for step in steps] == ["${{ inputs.clone }}"]
+    assert 'python3 -I "${ACTION_PATH}/build_request.py"' in steps[0]["run"]
+
+
 def test_the_repository_variable_reaches_the_builder():
     import yaml
 
@@ -1264,10 +1388,20 @@ def test_a_start_still_refused_after_the_last_attempt_fails_the_step(tmp_path):
     [
         # Any other refusal or failure is final.
         ("", '{"error": {"code": "permission_denied"}, "status_code": 403}', 1),
-        ("", '{"error": {"code": "internal"}, "status_code": 500}', 1),
+        ("", '{"error": {"code": "not_implemented"}, "status_code": 501}', 1),
+        # A gateway's answer: the API behind it may have started a run.
+        ("", '{"error": {"code": "bad_gateway"}, "status_code": 502}', 1),
+        ("", '{"error": {"code": "gateway_timeout"}, "status_code": 504}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": "500"}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 500.0}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 5000}', 1),
+        ("", '{"error": {"code": "internal"}, "status_code": 500}', 124),
         ("", '{"error": {"code": "x"}, "status_code": 4290}', 1),
         ("", '{"error": {"code": "x"}, "status_code": "429"}', 1),
-        ("", '{"error": {"status_code": 429}, "status_code": 500}', 1),
+        ("", '{"error": {"status_code": 429}, "status_code": 400}', 1),
+        ("", '{"error": {"status_code": 500}, "status_code": 400}', 1),
+        # A start that returned an ID is a run, whatever else the API said.
+        ('"run-123"\n', '{"error": {"code": "internal"}, "status_code": 500}', 1),
         ("", 'warning: something\n' + RATE_LIMITED % ("19", "19"), 1),
         ("", RATE_LIMITED % ("19", "19") + "\nwarning: something", 1),
         ("", RATE_LIMITED % ("19", "19"), 0),
@@ -1298,6 +1432,39 @@ def test_other_start_failures_are_not_tried_again(tmp_path, answer):
     # The CLI's message is in the log once, not again from the exit trap.
     if answer[1]:
         assert result.stderr.count(answer[1]) == 1
+
+
+@pytest.mark.parametrize("status", [500, 503])
+def test_a_server_error_at_the_start_is_tried_again_after_twenty_seconds(tmp_path, status):
+    answer = ("", '{"error": {"code": "api_error", "message": "Internal error encountered."}, "status_code": %d}' % status, 1)
+    result, calls, waits = start_step(tmp_path, [answer, STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert calls.count("agent run") == 2
+    assert waits == [20]
+    assert "::warning::The Gemini API answered the start request with a server error; trying again in 20 seconds (attempt 1 of 4)." in result.stdout
+    assert "rate limit" not in result.stdout
+    assert result.stderr == answer[1]
+
+
+def test_server_errors_at_the_start_stop_after_the_last_attempt(tmp_path):
+    answer = ("", '{"error": {"code": "api_error"}, "status_code": 500}', 1)
+    result, calls, waits = start_step(tmp_path, [answer] * 5)
+
+    assert result.returncode == 1
+    assert calls == ["agent run"] * 4
+    assert waits == [20, 20, 20]
+    assert "::error::The agent run did not start cleanly (exit 1)." in result.stdout
+
+
+def test_a_server_error_and_a_rate_limit_each_get_their_own_wait_and_words(tmp_path):
+    error = ("", '{"error": {"code": "api_error"}, "status_code": 503}', 1)
+    result, _, waits = start_step(tmp_path, [error, refused(), STARTED])
+
+    assert result.returncode == 0, result.stderr
+    assert waits == [20, 19]
+    assert "server error; trying again in 20 seconds (attempt 1 of 4)" in result.stdout
+    assert "rate limit; trying again in 19 seconds (attempt 2 of 4)" in result.stdout
 
 
 def test_a_start_that_returned_an_id_and_failed_is_cancelled(tmp_path):
@@ -1683,7 +1850,7 @@ def test_no_start_is_sent_when_the_wait_itself_used_up_the_time(tmp_path):
 
     assert result.returncode == 1
     assert calls.read_text(encoding="utf-8").splitlines() == ["agent run"]
-    assert "::error::No time is left to start the agent run after waiting for the rate limit." in result.stdout
+    assert "::error::No time is left to start the agent run after waiting to try again." in result.stdout
 
 
 def test_a_stalled_retry_parser_cannot_hold_up_a_cancel(tmp_path):
