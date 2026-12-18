@@ -293,8 +293,10 @@ reusable-gemini-dispatch.yml
   and 90), up to four attempts, and only while the deadline leaves room for the start
   request, checked before and after the wait. The limit counts input
   tokens per Google Cloud project, so runs on several repositories that share a key (Dependabot opens
-  its pull requests in a burst) can meet it together. Every other start failure is final
-  (a timed-out start may have created a run), a start that returned an ID is never sent
+  its pull requests in a burst) can meet it together. A start the API itself answers with
+  HTTP 500 or 503 and no ID is tried again the same way, after 20 seconds. Every other start
+  failure is final (a timed-out start, or one a gateway answered with 502 or 504, may have
+  created a run), a start that returned an ID is never sent
   again, and the exit trap stops any child the step started, including one whose PID it
   had not recorded yet, deletes the request and cancels the run before it writes to the log
   (the stderr of a start request a cancel interrupts is not shown), and logs whether the

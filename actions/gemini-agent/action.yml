@@ -308,8 +308,11 @@ runs:
         # again after the wait the API names, at most START_ATTEMPTS times in all and only while
         # the deadline leaves room for the start request. The limit is per Google Cloud project, and
         # runs on several repositories that share a key can meet it together. A start the API
-        # answers with a server error (HTTP 500, 502, 503 or 504) and no ID is tried again the
-        # same way, after 20 seconds: the API names no wait for those. Any other failure is final.
+        # itself answers with a server error (HTTP 500 or 503) and no ID is tried again the same
+        # way, after 20 seconds: the API names no wait for those. A gateway's answer (502, 504)
+        # is final like a timeout, because the API behind it may have started a run this step has
+        # no ID to cancel. A 500 could in theory hide one too; that is accepted, since the second
+        # run would only repeat the same review or merge. Any other failure is final.
         attempt=0
         while true; do
           attempt="$(( attempt + 1 ))"
@@ -342,7 +345,7 @@ runs:
             break
           fi
           # Only the CLI's refusal (exit 1) with no ID, whose whole message is a JSON object with a
-          # top-level HTTP status of 429, 500, 502, 503 or 504. A start request that failed after
+          # top-level HTTP status of 429, 500 or 503. A start request that failed after
           # returning an ID keeps it, so cleanup cancels the run; a timed-out request may have
           # started one. The answer is the wait in seconds and which of the two it was.
           retry_in=''
@@ -362,7 +365,7 @@ runs:
         except (OSError, ValueError):
             sys.exit(0)
         status = refusal.get("status_code") if isinstance(refusal, dict) else None
-        if type(status) is int and status in (500, 502, 503, 504):
+        if type(status) is int and status in (500, 503):
             print("20 error")
             sys.exit(0)
         if type(status) is not int or status != 429:

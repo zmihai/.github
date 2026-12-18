@@ -1370,6 +1370,9 @@ def test_a_start_still_refused_after_the_last_attempt_fails_the_step(tmp_path):
         # Any other refusal or failure is final.
         ("", '{"error": {"code": "permission_denied"}, "status_code": 403}', 1),
         ("", '{"error": {"code": "not_implemented"}, "status_code": 501}', 1),
+        # A gateway's answer: the API behind it may have started a run.
+        ("", '{"error": {"code": "bad_gateway"}, "status_code": 502}', 1),
+        ("", '{"error": {"code": "gateway_timeout"}, "status_code": 504}', 1),
         ("", '{"error": {"code": "internal"}, "status_code": "500"}', 1),
         ("", '{"error": {"code": "internal"}, "status_code": 500.0}', 1),
         ("", '{"error": {"code": "internal"}, "status_code": 5000}', 1),
@@ -1412,7 +1415,7 @@ def test_other_start_failures_are_not_tried_again(tmp_path, answer):
         assert result.stderr.count(answer[1]) == 1
 
 
-@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("status", [500, 503])
 def test_a_server_error_at_the_start_is_tried_again_after_twenty_seconds(tmp_path, status):
     answer = ("", '{"error": {"code": "api_error", "message": "Internal error encountered."}, "status_code": %d}' % status, 1)
     result, calls, waits = start_step(tmp_path, [answer, STARTED])
