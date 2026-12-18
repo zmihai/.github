@@ -248,7 +248,9 @@ def test_a_shallow_clone_names_no_source_and_tells_the_agent_to_fetch(tmp_path, 
     assert '`git fetch -q --no-tags --deepen 500 origin "pull/7/head" "refs/heads/main"`' in body["input"]
     assert '`git fetch -q --no-tags --unshallow origin "pull/7/head" "refs/heads/main"`' in body["input"]
     # The cut history can misreport what changed, so the diff is taken from the pull request.
-    assert "take the list of changed files and the diff\n  from `pull_request_read`" in body["input"]
+    assert "take the list of changed files and the diff from\n  `pull_request_read`" in body["input"]
+    # The whole-history fetch fails on a repository that is already whole, so it is conditional.
+    assert "and `git rev-parse --is-shallow-repository` prints `true`, run\n" in body["input"]
     assert "The repository is cloned at" not in body["input"]
     assert "{" + "checkout" + "}" not in body["input"]
     assert "Z2l0LWF1dGg=" not in body["input"]
