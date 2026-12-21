@@ -873,10 +873,10 @@ def test_the_review_job_hands_over_the_project_outcomes_and_both_jobs_default_to
     assert [step["env"]["MODEL"] for step in action["runs"]["steps"] if "MODEL" in step.get("env", {})] == ["${{ inputs.model }}"]
     for doc in ("README.md", "docs/ARCHITECTURE.md"):
         text = (ROOT / doc).read_text(encoding="utf-8")
-        assert "gemini-4-hydrogen" in text and "gemini-3.5-flash-lite" not in text and "gemini-3.8-flash" not in text
+        assert "gemini-helium" in text and "gemini-3.5-flash-lite" not in text and "gemini-3.8-flash" not in text
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "- `GEMINI_AGENT_REVIEW_MODEL`: Review model. Defaults to `gemini-4-hydrogen`.\n" in readme
-    assert "- `GEMINI_AGENT_MERGE_MODEL`: Merge model. Defaults to `gemini-4-hydrogen`.\n" in readme
+    assert "- `GEMINI_AGENT_REVIEW_MODEL`: Review model. Defaults to `gemini-helium`.\n" in readme
+    assert "- `GEMINI_AGENT_MERGE_MODEL`: Merge model. Defaults to `gemini-helium`.\n" in readme
     # The Gemini CLI engine's own fallbacks are as they were.
     cli_review = (ROOT / ".github" / "workflows" / "gemini-review.yml").read_text(encoding="utf-8")
     cli_merge = (ROOT / ".github" / "workflows" / "gemini-merge.yml").read_text(encoding="utf-8")
@@ -885,12 +885,13 @@ def test_the_review_job_hands_over_the_project_outcomes_and_both_jobs_default_to
     assert "gemini_model: \"${{ vars.GEMINI_MERGE_MODEL || vars.GEMINI_MODEL || 'gemini-flash-latest' }}\"" in cli_merge
     review = (ROOT / ".github" / "workflows" / "gemini-agent-review.yml").read_text(encoding="utf-8")
     assert "additional_context: $context, projects: $projects}' > \"${RUNNER_TEMP}/gemini-context.json\"" in review
-    assert "model: \"${{ vars.GEMINI_AGENT_REVIEW_MODEL || 'gemini-4-hydrogen' }}\"" in review
+    assert "model: \"${{ vars.GEMINI_AGENT_REVIEW_MODEL || 'gemini-helium' }}\"" in review
     merge = (ROOT / ".github" / "workflows" / "gemini-agent-merge.yml").read_text(encoding="utf-8")
-    assert "model: \"${{ vars.GEMINI_AGENT_MERGE_MODEL || 'gemini-4-hydrogen' }}\"" in merge
+    assert "model: \"${{ vars.GEMINI_AGENT_MERGE_MODEL || 'gemini-helium' }}\"" in merge
     # The Gemini CLI engine keeps its own model variables.
     for name in ("gemini-review.yml", "gemini-merge.yml"):
-        assert "hydrogen" not in (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        cli_text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "hydrogen" not in cli_text and "helium" not in cli_text
 
 
 def test_the_agent_engine_is_the_default_and_any_other_value_keeps_the_cli():

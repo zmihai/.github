@@ -261,8 +261,9 @@ consumer repository, dispatch runs two agent jobs in place of the Gemini CLI job
 (`vars.GEMINI_ENGINE == '' || vars.GEMINI_ENGINE == 'agent'`). Every Gemini CLI job carries the
 opposite predicate, so exactly one engine runs: `cli`, like any other value, keeps the Gemini CLI
 and the behaviour above. Up to v0.19.0 unset meant the Gemini CLI, with a notice of this change
-from v0.18.0. The agent jobs default to `gemini-4-hydrogen`, a model the
-Gemini CLI's README says it is not optimized for; Hydrogen was never run on the CLI engine here.
+from v0.18.0. The agent jobs default to `gemini-helium` (`gemini-4-hydrogen` from v0.18.0 through v1.1.0). The
+Gemini CLI's README says it is not optimized for Hydrogen, and neither model was run on the CLI
+engine here.
 
 ```
 reusable-gemini-dispatch.yml
@@ -373,7 +374,7 @@ reusable-gemini-dispatch.yml
   from the review account); the merge call is the agent's first tool call, so that window is
   shorter than the one the full path leaves between its read of the reviews and its merge call.
 - **Models.** `GEMINI_AGENT_REVIEW_MODEL` and `GEMINI_AGENT_MERGE_MODEL` (both default to
-  `gemini-4-hydrogen`: on the direct merge path the review is the only reading of the change, and a
+  `gemini-helium`, and to `gemini-4-hydrogen` from v0.18.0 through v1.1.0: on the direct merge path the review is the only reading of the change, and a
   lighter review model approved a dependency downgrade into a vulnerable range in a trial). The variables in 1.7 do not apply.
 - **Preview caveats.** The agent ID and the CLI are preview releases, and the hosted MCP
   server accepting the Actions job token is observed, not documented. Untested so far:
