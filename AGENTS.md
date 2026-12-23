@@ -26,7 +26,7 @@ Match `.github/workflows/self-ci.yml` (see that file for exact pinned tool versi
 
 ```bash
 # Template, workflow, lockfile, self-ref, scan, and agent-request tests
-# (requires Python 3.11+, pytest, pyyaml, node, bash, and git)
+# (requires Python 3.11+, pytest, pyyaml, node, bash, git, curl, and pgrep)
 pytest -q tests/
 
 # Workflow and template lint (two documented false-positive ignores)
@@ -36,7 +36,7 @@ actionlint -color \
   .github/workflows/*.yml workflow-templates/*.yml
 
 # Verify third-party action lockfile coverage and upstream resolution
-gh extension install github/gh-actions-lock --pin v0.4.1
+gh extension install github/gh-actions-lock --pin v0.4.1  # once
 gh actions-lock --verify
 ```
 
@@ -145,20 +145,20 @@ before changing any workflow, prompt, composite action, or template.
   and `language-version` to `ci-{npm,python,php,java}.yml` and outputs `outcome`. Accepts
   `working-directory`, `extensions` (PHP extensions / Java apt packages),
   `run-lint`/`run-test`/`run-build`, `build-before-test` (JS), and `ref`. Note:
-  `reusable-ci.yml` declares **no** `secrets:` block and forwards inherited secrets to
-  `ci-npm.yml` (which declares optional `CUSTOM_TOKEN` -> `NODE_AUTH_TOKEN`, same-owner
-  only — the template's explicit-map comment conflicts with that interface).
+  `reusable-ci.yml` declares **no** `secrets:` block and puts `secrets: inherit` on all four
+  language jobs (only `ci-npm.yml` declares optional `CUSTOM_TOKEN` -> `NODE_AUTH_TOKEN`,
+  same-owner only — the template's explicit-map comment conflicts with that interface).
 - **`reusable-security-scan.yml`:** Dependency audits (`npm audit`, `pip-audit`,
   `composer audit --locked`, Trivy for Java) omit a project build step (though `pip-audit`
   can invoke a dependency's build backend for metadata); opt-in CodeQL (`scan-code: true`)
   runs `autobuild` on the selected ref. Outputs `outcome`. Under default `fail-on: new`
   (`all`, by input or `vars.SECURITY_SCAN_FAIL_ON`, is strict), push/schedule runs stay
-  strict; PR runs audit head, find/validate the PR base SHA via `actions/scan-base`, and
-  check it out via `actions/checkout` only when usable. A successful head audit passes on
-  its recorded status; a failed head passes only with readable reports, a usable failed base
-  audit, and compatible settings compared strictly via `actions/compare-advisories` (no
-  usable base -> every head finding counts as new). The strict step stays byte-for-byte for
-  any other value.
+  strict; PR runs find/validate the PR base SHA via `actions/scan-base`, audit head, and
+  check out the base via `actions/checkout` only when usable. A successful head audit passes
+  on its recorded status; a failed head passes only with readable reports, a usable failed
+  base audit, compatible settings, and **every head finding present on the base** (compared
+  strictly via `actions/compare-advisories`; no usable base -> every head finding counts as
+  new). The strict step stays byte-for-byte for any other value.
 - **Composite actions (`actions/<name>`):** `setup-{node,python,php,java}-env`
   (`setup-java-env` auto-detects Maven/Gradle, outputs `build-tool`, and uses explicit
   `actions/cache` with `restore-keys` prefix fallback rather than setup-java's built-in
@@ -221,7 +221,7 @@ auto-rebases.
   costly). If a branch's upstream shows `[gone]`, confirm it was merged before deleting it
   and returning to `master`.
 - Inspect/reply to inline PR comments via `gh api repos/{owner}/{repo}/pulls/{n}/comments`
-  and `.../comments/{comment_id}/replies` (if REST replies 404, use GraphQL).
+  and `.../comments/{comment_id}/replies`.
 
 ### Merge & Prompt Policy (Both Engines)
 
@@ -230,12 +230,14 @@ auto-rebases.
   remediated; unrelated pre-existing failures (including security) do not block. Any
   **Critical / High** review or security finding must block with **REQUEST_CHANGES**
   (never re-enable auto-merging past a Critical without a confirm-fix-on-remote guard).
-- **Enforcement boundaries:** Deterministic workflow checks skip active pre-run
-  `CHANGES_REQUESTED` reviews and fail closed post-run unless the PR is merged or gained a
-  new decisive review ID (they do not verify which actor caused either outcome).
-  `expectedHeadSha` is a prompt instruction, and the remediation token can push to any
-  unprotected branch. Direct `git` pushes/merges to the default branch are forbidden;
-  remediations go to `head_ref`, while the supported PR merge tool squash-merges into base.
+- **Enforcement boundaries:** Deterministic workflow checks skip the merge model when an
+  active `CHANGES_REQUESTED` review exists before the run, and fail closed post-run unless
+  the PR became merged after the snapshot or gained an `APPROVED` or `CHANGES_REQUESTED`
+  review ID absent from the snapshot (they do not verify which actor caused either outcome).
+  `expectedHeadSha` is a prompt instruction (the action only verifies, before the run, that
+  the head equals the resolved ref), and the remediation token can push to any unprotected
+  branch. Direct `git` pushes/merges to the default branch are forbidden; remediations go to
+  `head_ref`, while the supported PR merge tool squash-merges into base.
 - **Merge mechanism:** Agent engine merges **only** via `merge_pull_request` (no `gh` or
   token in the sandbox); frozen CLI fallback tries MCP `merge_pull_request`, falling back
   to `gh pr merge <n> --squash` (token from env). Never pass tokens in argv (`curl`).
@@ -251,10 +253,10 @@ auto-rebases.
   `GEMINI_CLI_VERSION` defaults to pinned `0.46.0` (newer releases tighten env/MCP
   permissions).
 - Keep `GEMINI_DEBUG` off (unset falls back to `ACTIONS_STEP_DEBUG`; multi-MB stderr can
-  exceed Actions' template size limit). For observability use `UPLOAD_ARTIFACTS=true` — MCP
-  calls appear only in `telemetry.log` (note: the security pass writes
-  `telemetry-security.log` with artifact upload disabled, and `gemini-merge.yml`'s failure
-  diagnostic still mentions `GEMINI_DEBUG=true`).
+  exceed Actions' template size limit). For observability use `UPLOAD_ARTIFACTS=true`: the
+  code-review and merge passes write `.gemini/telemetry.log` and honor `UPLOAD_ARTIFACTS`,
+  while the security pass writes `.gemini/telemetry-security.log` and hardcodes artifact
+  upload off. (`gemini-merge.yml`'s failure diagnostic still mentions `GEMINI_DEBUG=true`.)
 - `tools.core` must list `mcp_github_*` FQNs (acts as a global allowlist) and unscoped
   `"run_shell_command"` (no argument pattern) so YOLO/security passes can run `git diff`.
 - `@{file}` silently drops gitignored paths (verified in 0.46.0), so **never move
