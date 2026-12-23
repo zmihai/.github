@@ -168,27 +168,26 @@ jobs:
               } else {
                 command = 'review';
               }
-            } else if (isPr && authorizedAuthor && request.startsWith("@gemini-cli /review")) {
-              if (request.startsWith("@gemini-cli /review-and-merge")) {
-                command = 'review-and-merge';
-                additionalContext = request.replace(/^@gemini-cli \/review-and-merge/, '').trim();
-              } else {
-                command = 'review';
-                additionalContext = request.replace(/^@gemini-cli \/review/, '').trim();
+            } else if (isPr && authorizedAuthor) {
+              const match = /^@gemini-cli \/(review-and-merge|review|merge)(?=$|\s)/.exec(request);
+              if (match) {
+                command = match[1];
+                const rest = request.slice(match[0].length).trim();
+                if (command === 'merge') {
+                  // Text after the command is kept in an output of its own, so that the Gemini CLI
+                  // merge job gets what it always got. The agent engine reads it as instructions,
+                  // which rule out its direct merge path. Cut short: it travels as one environment
+                  // variable, and a merge-only command never failed for its length.
+                  // The cut does not end in half a character.
+                  mergeInstructions = rest.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, '');
+                  // Said outright, and before the cut: the text itself can be lost on the way (a
+                  // job output that holds a secret's value is dropped), and only a command with
+                  // nothing after it may take the agent engine's direct merge path.
+                  mergeBare = rest === '' ? 'true' : 'false';
+                } else {
+                  additionalContext = rest;
+                }
               }
-            } else if (isPr && authorizedAuthor && request.startsWith("@gemini-cli /merge")) {
-              command = 'merge';
-              // Text after the command is kept in an output of its own, so that the Gemini CLI
-              // merge job gets what it always got. The agent engine reads it as instructions,
-              // which rule out its direct merge path. Cut short: it travels as one environment
-              // variable, and a merge-only command never failed for its length.
-              // The cut does not end in half a character.
-              const rest = request.replace(/^@gemini-cli \/merge/, '').trim();
-              mergeInstructions = rest.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, '');
-              // Said outright, and before the cut: the text itself can be lost on the way (a
-              // job output that holds a secret's value is dropped), and only a command with
-              // nothing after it may take the agent engine's direct merge path.
-              mergeBare = rest === '' ? 'true' : 'false';
             }
             core.setOutput('additional_context', additionalContext);
             core.setOutput('merge_instructions', mergeInstructions);
