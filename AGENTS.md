@@ -26,7 +26,7 @@ Match `.github/workflows/self-ci.yml` (see that file for exact pinned tool versi
 
 ```bash
 # Template, workflow, lockfile, self-ref, scan, and agent-request tests
-# (requires Python 3.11+, pytest, pyyaml, node, bash, git, curl, and pgrep)
+# (requires Python 3.11+, pytest, pyyaml, node, bash, git, curl, pgrep, and timeout)
 pytest -q tests/
 
 # Workflow and template lint (two documented false-positive ignores)
@@ -234,9 +234,9 @@ auto-rebases.
   active `CHANGES_REQUESTED` review exists before the run, and fail closed post-run unless
   the PR became merged after the snapshot or gained an `APPROVED` or `CHANGES_REQUESTED`
   review ID absent from the snapshot (they do not verify which actor caused either outcome).
-  `expectedHeadSha` is a prompt instruction (the action only verifies, before the run, that
-  the head equals the resolved ref), and the remediation token can push to any unprotected
-  branch. Direct `git` pushes/merges to the default branch are forbidden; remediations go to
+  `expectedHeadSha` is a prompt instruction (when an expected head is supplied, the action
+  verifies before the run that the head equals it), and the remediation token can push to any
+  unprotected branch. Direct `git` pushes/merges to the default branch are forbidden; remediations go to
   `head_ref`, while the supported PR merge tool squash-merges into base.
 - **Merge mechanism:** Agent engine merges **only** via `merge_pull_request` (no `gh` or
   token in the sandbox); frozen CLI fallback tries MCP `merge_pull_request`, falling back
