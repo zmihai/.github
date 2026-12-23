@@ -179,8 +179,10 @@ Callers run `reusable-gemini-guard.yml` first; gate CI and security-scan jobs on
 `projects` JSON array (`working-directory`, `language`, `language-version`, `ci-outcome`,
 `scan-outcome`, kept aligned with the jobs); and invoke dispatch gated on `proceed && is_pr`
 (no `is_fork` gate so fork acks post) with an explicit `secrets:` map.
-`workflow-templates/gemini.yml` is the canonical caller (`pull_request: synchronize`, per-PR
-`concurrency`, minimum `permissions`).
+`workflow-templates/gemini.yml` is the canonical caller (`pull_request`:
+`opened`/`reopened`/`synchronize`, and `issue_comment`: `created` — omits
+`pull_request_review*` so Copilot/bot reviews don't queue `action_required` runs —
+per-PR `concurrency`, minimum `permissions`).
 
 **Merge serialization is per PR** in the caller's `concurrency` group; merge workflows
 deliberately omit a concurrency group of their own (a former repo-wide group silently

@@ -12,18 +12,19 @@ on:
     # synchronize keeps the CI gate and review current on every push;
     # without it the outcomes Gemini sees are stale from the open event.
     types: [opened, reopened, synchronize]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
+  # pull_request_review and pull_request_review_comment are intentionally
+  # omitted: bot reviews (e.g. Copilot) fire those events and trigger GitHub's
+  # action_required approval gate before any job `if:` or guard can run.
+  # Summon @gemini-cli via PR timeline comments (issue_comment) instead.
   issue_comment:
     types: [created]
 
-# One run per PR at a time. Only a new push cancels the run in flight (its
-# outcomes are stale); comment/review events queue instead. Cancellation
-# happens at queue time — BEFORE the guard can rule an event irrelevant — so
-# an unconditional cancel lets any bot review or comment kill the in-flight
-# build seconds after it starts.
+# One active run per PR at a time (plus GitHub's single pending slot). Only
+# pull_request events (opened/reopened/synchronize) cancel the active run;
+# comment events do not cancel the active run, though a new comment can still
+# replace an already-pending run in that single slot BEFORE the guard runs.
+# Cancellation happens at queue time, so an unconditional cancel would let any
+# bot comment kill the in-flight build seconds after it starts.
 # This block is also load-bearing for the merge step: the reusable merge
 # workflow deliberately has no concurrency group of its own and relies on this
 # per-PR group for serialization — don't remove it.

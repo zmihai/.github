@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import yaml
 
 TEMPLATE_DIR = Path(__file__).parent.parent / 'workflow-templates'
 
@@ -34,3 +35,12 @@ def test_gemini_template_suggested_for_all_supported_languages():
     with open(TEMPLATE_DIR / 'gemini.properties.json', 'r') as f:
         properties = json.load(f)
     assert set(properties['filePatterns']) == EXPECTED_PATTERNS
+
+def test_gemini_template_triggers_omit_pr_reviews():
+    with open(TEMPLATE_DIR / 'gemini.yml', 'r') as f:
+        workflow = yaml.safe_load(f)
+    triggers = workflow.get('on', workflow.get(True))
+    assert isinstance(triggers, dict)
+    assert set(triggers.keys()) == {'pull_request', 'issue_comment'}
+    assert triggers['pull_request']['types'] == ['opened', 'reopened', 'synchronize']
+    assert triggers['issue_comment']['types'] == ['created']
