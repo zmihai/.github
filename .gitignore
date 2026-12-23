@@ -39,8 +39,6 @@ temp/
 .env.local
 .env.*.local
 
-conductor/archive/
-
 # gemini-cli settings
 .gemini/
 

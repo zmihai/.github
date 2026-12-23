@@ -1,9 +1,9 @@
 # Copilot instructions for this repository
 
-This repository holds reusable GitHub Actions workflows, composite actions, and Gemini CLI
-command prompts (`.github/commands/*.toml`) that automatically review and merge pull requests in
-other repositories. Because changes here drive automation that runs elsewhere, correctness and
-security matter far more than style.
+This repository holds reusable GitHub Actions workflows, composite actions, and shared Gemini
+command prompts (`.github/commands/*.toml`) that automatically review and merge pull requests
+in other repositories. Because changes here drive automation that runs elsewhere, correctness
+and security matter far more than style.
 
 ## Code review guidance
 
@@ -23,17 +23,37 @@ When reviewing a pull request:
   an API or library. Avoid "this might be undefined / might fail" comments when the documented
   contract already guarantees the behavior — confirm before flagging.
 - **No duplicates.** If the same issue appears in several places, raise it once.
-- **Respect intentional patterns.** Third-party actions are referenced by full release tag and
-  pinned by commit in `.github/workflows/actions.lock` (`run-gemini-cli` alone stays on a commit
-  SHA), and workflow expressions are quoted deliberately; these are intentional and should not
-  be flagged.
+- **Respect intentional patterns.** These are intentional and should not be flagged:
+  - Third-party actions referenced by full release tag and pinned by commit in
+    `.github/workflows/actions.lock` (`google-github-actions/run-gemini-cli` alone stays on a
+    commit SHA for the frozen CLI fallback).
+  - Self-repository references (`$/actions/<name>`, no `@ref`) in `.github/workflows/`, which
+    resolve at the workflow's own commit. They are intentionally forbidden in
+    `workflow-templates/`.
+  - Deliberately quoted workflow expressions.
 
 ## Context that affects reviews
 
-- The merge automation lives in `.github/workflows/gemini-merge.yml` and `.github/commands/pr-merge.toml`.
-- The merge policy is intentional: failures are classified **related** vs **unrelated/pre-existing**;
-  related failures must pass or be remediated, while unrelated pre-existing failures (including
-  security) do not block the merge. Review changes against this policy rather than assuming an
-  "all checks must pass" rule.
-- The durable-outcome gate in `gemini-merge.yml` intentionally fails closed and detects this run's
-  outcome by snapshotting review IDs before the model runs — not by timestamps.
+- **Default engine (managed agent):** Review and merge automation runs through
+  `.github/workflows/gemini-agent-review.yml`, `.github/workflows/gemini-agent-merge.yml`,
+  `actions/gemini-agent/` (`action.yml`, `build_request.py`), and the shared prompts in
+  `.github/commands/pr-review.toml` and `.github/commands/pr-merge.toml`.
+  - Direct merge path selection (`GEMINI_AGENT_MERGE_PATH` unset or `direct`) is decided
+    deterministically in `build_request.py`, never by the model.
+  - `GEMINI_AGENT_CLONE=shallow` is an opt-in shallow-fetch mode for large repositories.
+- **Frozen CLI fallback:** `.github/workflows/gemini-review.yml`,
+  `.github/workflows/gemini-merge.yml`, and `actions/install-gemini-commands/` are active only
+  when `vars.GEMINI_ENGINE` is set to a non-`agent` value (such as `cli`) and are kept frozen
+  until `2.0.0`. Do not flag them as dead code or ask to modernize them unless the PR modifies
+  them.
+- **Merge policy:** Failures are classified **related** vs **unrelated/pre-existing**; related
+  failures must pass or be remediated, while unrelated pre-existing failures (including security)
+  do not block the merge. Critical and High findings always block (`REQUEST_CHANGES`). Review
+  changes against this policy rather than assuming an "all checks must pass" rule.
+- **Durable-outcome gate:** Both `gemini-agent-merge.yml` and `gemini-merge.yml` intentionally
+  fail closed and detect this run's outcome by snapshotting review IDs before the model runs —
+  not by timestamps.
+- **Security scan `fail-on: new`:** The default mode in
+  `.github/workflows/reusable-security-scan.yml` (using `actions/scan-base/` and
+  `actions/compare-advisories/`) intentionally fails closed: a failed head audit passes only
+  when the base audit also failed and every head finding is present on the base.
