@@ -80,8 +80,10 @@ for the canonical wiring.
 
 ### 1.1 `reusable-gemini-dispatch.yml` — entry point
 
-The downstream caller wires this to `pull_request`, `issue_comment`, `issues`, and
-`pull_request_review` events. Jobs:
+The canonical caller template wires this to `pull_request` and `issue_comment`
+(intentionally omitting `pull_request_review` and `pull_request_review_comment` so bot
+reviews like Copilot do not queue `action_required` approval runs; the guard still
+supports those events and `issues` if a caller opts in). Jobs:
 
 - **`debugger`** — gated on `vars.DEBUG`/`ACTIONS_STEP_DEBUG`; dumps event context.
 - **`guard`** — calls `reusable-gemini-guard.yml` (above) with the `ref` input, so the
@@ -559,11 +561,12 @@ tag), so `workflow-templates/` edits take effect without a release.
 
 - `ci.yml` / `ci.properties.json`, `security-scan.yml` / `security-scan.properties.json`,
   and `gemini.yml` / `gemini.properties.json` (the canonical Gemini caller: guard-first
-  gating, `pull_request: synchronize` in the trigger set, a per-PR `concurrency` group
-  whose `cancel-in-progress` fires **only for `pull_request` events** — concurrency
-  cancellation happens at queue time, before the guard can rule an event irrelevant, so
-  an unconditional cancel lets any bot review/comment kill the in-flight build — and the
-  minimum `permissions` grant for the dispatch).
+  gating, `pull_request` (`opened`/`reopened`/`synchronize`) and `issue_comment` (`created`)
+  only — omitting `pull_request_review*` so bot reviews don't queue `action_required` runs
+  — a per-PR `concurrency` group whose `cancel-in-progress` fires **only for
+  `pull_request` events** — concurrency cancellation happens at queue time, before the
+  guard can rule an event irrelevant, so an unconditional cancel lets any bot comment kill
+  the in-flight build — and the minimum `permissions` grant for the dispatch).
 - Templates can't auto-detect language, so they hardcode `language: 'javascript'` and list
   the supported languages in comments.
 - `*.properties.json` `filePatterns` are **regexes** (dots escaped, **not** anchored to
