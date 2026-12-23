@@ -24,9 +24,10 @@ When reviewing a pull request:
   contract already guarantees the behavior — confirm before flagging.
 - **No duplicates.** If the same issue appears in several places, raise it once.
 - **Respect intentional patterns.** These are intentional and should not be flagged:
-  - Third-party actions referenced by full release tag and pinned by commit in
-    `.github/workflows/actions.lock` (`google-github-actions/run-gemini-cli` alone stays on a
-    commit SHA for the frozen CLI fallback).
+  - Direct third-party `uses:` references written as full release tags and pinned by commit in
+    `.github/workflows/actions.lock` (transitive entries inside the lockfile may be floating;
+    `google-github-actions/run-gemini-cli` alone stays on a commit SHA for the frozen CLI
+    fallback).
   - Self-repository references (`$/actions/<name>`, no `@ref`) in `.github/workflows/`, which
     resolve at the workflow's own commit. They are intentionally forbidden in
     `workflow-templates/`.
@@ -34,26 +35,32 @@ When reviewing a pull request:
 
 ## Context that affects reviews
 
-- **Default engine (managed agent):** Review and merge automation runs through
-  `.github/workflows/gemini-agent-review.yml`, `.github/workflows/gemini-agent-merge.yml`,
-  `actions/gemini-agent/` (`action.yml`, `build_request.py`), and the shared prompts in
-  `.github/commands/pr-review.toml` and `.github/commands/pr-merge.toml`.
+- **Default engine (managed agent):** Through `reusable-gemini-dispatch.yml`, review and merge
+  automation runs via `.github/workflows/gemini-agent-review.yml`,
+  `.github/workflows/gemini-agent-merge.yml`, `actions/gemini-agent/` (`action.yml`,
+  `build_request.py`), and the shared prompts in `.github/commands/pr-review.toml` and
+  `.github/commands/pr-merge.toml`.
   - Direct merge path selection (`GEMINI_AGENT_MERGE_PATH` unset or `direct`) is decided
     deterministically in `build_request.py`, never by the model.
   - `GEMINI_AGENT_CLONE=shallow` is an opt-in shallow-fetch mode for large repositories.
 - **Frozen CLI fallback:** `.github/workflows/gemini-review.yml`,
-  `.github/workflows/gemini-merge.yml`, and `actions/install-gemini-commands/` are active only
-  when `vars.GEMINI_ENGINE` is set to a non-`agent` value (such as `cli`) and are kept frozen
-  until `2.0.0`. Do not flag them as dead code or ask to modernize them unless the PR modifies
-  them.
-- **Merge policy:** Failures are classified **related** vs **unrelated/pre-existing**; related
-  failures must pass or be remediated, while unrelated pre-existing failures (including security)
-  do not block the merge. Critical and High findings always block (`REQUEST_CHANGES`). Review
-  changes against this policy rather than assuming an "all checks must pass" rule.
-- **Durable-outcome gate:** Both `gemini-agent-merge.yml` and `gemini-merge.yml` intentionally
-  fail closed and detect this run's outcome by snapshotting review IDs before the model runs —
-  not by timestamps.
-- **Security scan `fail-on: new`:** The default mode in
-  `.github/workflows/reusable-security-scan.yml` (using `actions/scan-base/` and
-  `actions/compare-advisories/`) intentionally fails closed: a failed head audit passes only
-  when the base audit also failed and every head finding is present on the base.
+  `.github/workflows/gemini-merge.yml`, and `actions/install-gemini-commands/` are dispatched
+  only when `vars.GEMINI_ENGINE` is set to a non-`agent` value (such as `cli`), though the two
+  workflows remain directly callable. By maintainer policy they stay frozen until `2.0.0` (only
+  the engine predicate may change for agent-path work). Do not flag them as dead code or ask
+  to modernize them unless a PR specifically targets the CLI fallback.
+- **Merge policy vs. deterministic enforcement:** Under the prompt policy, failures are
+  classified **related** vs **unrelated/pre-existing** (unrelated pre-existing failures do not
+  block; Critical/High findings must block with `REQUEST_CHANGES`). Deterministically, both
+  `gemini-agent-merge.yml` and `gemini-merge.yml` skip when an active `CHANGES_REQUESTED`
+  review is already present and fail closed post-run unless the PR is merged or gained a new
+  decisive review ID (snapshotted before the model runs, not by timestamps; they do not verify
+  which actor caused either outcome). Review changes against this policy rather than assuming
+  an "all checks must pass" rule.
+- **Security scan `fail-on: new`:** Under the default mode in
+  `.github/workflows/reusable-security-scan.yml`, push/schedule runs stay strict; PR runs find
+  and validate the base SHA with `actions/scan-base/` and check it out with `actions/checkout`
+  when usable. A successful head audit passes on its recorded status; a failed head audit
+  passes only with readable reports, a usable failed base audit, and compatible settings
+  compared strictly by `actions/compare-advisories/` (no usable base -> every head finding
+  counts as new).

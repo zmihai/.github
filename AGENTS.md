@@ -16,16 +16,17 @@ consumers.
 
 There is no application build. Executable code consists of the `tests/` pytest suite and
 the Python scripts run by composite actions (`actions/gemini-agent/build_request.py`,
-`actions/compare-advisories/compare_advisories.py`). Some tests execute inline workflow
-scripts, so `node`, `bash`, and `git` must be on `PATH`.
+`actions/compare-advisories/compare_advisories.py`). `build_request.py` requires
+**Python 3.11+** (`tomllib`); some tests execute inline workflow scripts, so `node`,
+`bash`, and `git` must be on `PATH`.
 
 ## Local Verification
 
-Match `.github/workflows/self-ci.yml`:
+Match `.github/workflows/self-ci.yml` (see that file for exact pinned tool versions):
 
 ```bash
 # Template, workflow, lockfile, self-ref, scan, and agent-request tests
-# (requires pytest and pyyaml)
+# (requires Python 3.11+, pytest, pyyaml, node, bash, and git)
 pytest -q tests/
 
 # Workflow and template lint (two documented false-positive ignores)
@@ -35,6 +36,7 @@ actionlint -color \
   .github/workflows/*.yml workflow-templates/*.yml
 
 # Verify third-party action lockfile coverage and upstream resolution
+gh extension install github/gh-actions-lock --pin v0.4.1
 gh actions-lock --verify
 ```
 
@@ -60,61 +62,70 @@ gh actions-lock --verify
   copilot-instructions.md          # PR review guidance for THIS repo
 actions/
   gemini-agent/                    # action.yml + build_request.py (default engine)
-  scan-base/                       # base-branch checkout for fail-on: new scans
+  scan-base/                       # finds and validates the PR base SHA for fail-on: new
   compare-advisories/              # compare_advisories.py (strict head-vs-base diff)
   setup-{node,python,php,java}-env/ # toolchain setup + caching composite actions
   install-gemini-commands/         # frozen CLI fallback prompt installer
 workflow-templates/                # starter workflows: ci, security-scan, gemini (+ *.properties.json)
 tests/                             # pytest suite
-docs/ARCHITECTURE.md               # full per-workflow / per-action / per-input catalog
+docs/ARCHITECTURE.md               # workflow/action overview (check action.yml for full gemini-agent / install-gemini-commands specs)
 AGENTS.md / CLAUDE.md / GEMINI.md  # agent guidance (CLAUDE.md & GEMINI.md are stubs)
 README.md / QUICKSTART.md / CONTRIBUTING.md / examples/
 ```
 
 ## Architecture Summary
 
-Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** before changing any workflow, prompt,
-composite action, or template.
+Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** (and the relevant `action.yml` for
+`gemini-agent` or `install-gemini-commands`, which lack full input/output tables there)
+before changing any workflow, prompt, composite action, or template.
 
 ### Gemini Automation
 
 - **Guard** (`reusable-gemini-guard.yml`): Single source of truth for trigger policy. Allows
   non-fork `pull_request` events, opened/reopened issues, and `@gemini-cli`-prefixed
-  comments from human `OWNER`/`MEMBER`/`COLLABORATOR` users. Maps Dependabot PRs to
-  `review-and-merge`, derives `command` (`review`, `review-and-merge`, `merge`,
-  `fallthrough`, `unsupported-fork`), resolves `resolved_ref` (via API for
-  `issue_comment`), and computes `is_fork` **failing closed** (forks never receive secrets).
-  Callers run it first; dispatch calls it internally so gates cannot drift.
+  comment/review/issue bodies from human `OWNER`/`MEMBER`/`COLLABORATOR` users. Maps
+  Dependabot PRs to `review-and-merge`, derives `command` (`review`, `review-and-merge`,
+  `merge`, `fallthrough`, `unsupported-fork`), resolves `resolved_ref` (via API for
+  `issue_comment`), and computes `is_fork` **failing closed**. Callers run it first;
+  dispatch calls it internally so gates cannot drift.
 - **Dispatch** (`reusable-gemini-dispatch.yml`): Runs the guard, posts the ack comment, and
-  forwards secrets explicitly (`secrets: inherit` is same-owner only). Optional distinct PR
-  identity comes from the GitHub App path (`vars.APP_ID` + `secrets.APP_PRIVATE_KEY`);
-  otherwise the default token is used. Callers must grant at least `contents: write`,
-  `pull-requests: write`, `issues: write`, `id-token: write` (the frozen CLI jobs request
-  `id-token: write` regardless of engine); add `security-events: write` + `actions: read`
-  only when CodeQL (`scan-code: true`) is enabled.
-- **Default managed-agent engine (`v1.0.0+`, `vars.GEMINI_ENGINE` unset or `agent`):**
-  Routes to `gemini-agent-review.yml` / `gemini-agent-merge.yml` using `actions/gemini-agent`
-  (checksum-verified `gemini-api` CLI `v0.4.6`, agent `antigravity-preview-09-2026`). Needs
-  `secrets.GEMINI_API_KEY`. Default model is `gemini-helium` (via
-  `GEMINI_AGENT_REVIEW_MODEL` / `GEMINI_AGENT_MERGE_MODEL`, since `v1.1.1`). One agent run
-  performs the review; merge keeps the pre-run review-ID snapshot, blocking-review skip, and
-  fail-closed durable-outcome gate. The run step owns build/start/poll/cancel — read its
-  header comment before editing.
-  - **Direct merge path (`GEMINI_AGENT_MERGE_PATH` unset or `direct`):** Determined in
-    `build_request.py`, never by the model. When the head has an approving review (or, on a
-    bare merge-only command, the review account's standing approval of the head), no failed
-    project outcome, and no extra instructions, the prompt skips the second review. `full`
-    always repeats the review.
+  forwards secrets explicitly (`secrets: inherit` is same-owner only). On fork PRs, an
+  authorized command can still reach dispatch as `unsupported-fork` (the caller template
+  omits `is_fork` on dispatch so it can post the acknowledgement, potentially using
+  `APP_PRIVATE_KEY`), while **fork code never builds or receives secrets** and review/merge
+  jobs skip. Optional distinct PR identity uses the GitHub App path (`vars.APP_ID` +
+  `secrets.APP_PRIVATE_KEY`); otherwise the default token is used. Callers must grant at
+  least `contents: write`, `pull-requests: write`, `issues: write`, `id-token: write` (the
+  frozen CLI jobs request `id-token: write` regardless of engine); add
+  `security-events: write` + `actions: read` only when CodeQL (`scan-code: true`) is enabled.
+- **Default managed-agent engine (`v1.0.0+`, dispatch routes here when `vars.GEMINI_ENGINE`
+  is unset or `agent`):** Runs `gemini-agent-review.yml` / `gemini-agent-merge.yml` via
+  `actions/gemini-agent` (checksum-verified `gemini-api` CLI and preview agent ID pinned in
+  `actions/gemini-agent/action.yml`). Needs `secrets.GEMINI_API_KEY`. Default model is
+  `gemini-helium` (via `GEMINI_AGENT_REVIEW_MODEL` / `GEMINI_AGENT_MERGE_MODEL`, since
+  `v1.1.1`). One run performs the review; merge keeps the pre-run review-ID snapshot,
+  active-`CHANGES_REQUESTED` skip, and fail-closed durable-outcome gate. The run step owns
+  build/start/poll/cancel — read its header comment before editing.
+  - **Direct merge path (`GEMINI_AGENT_MERGE_PATH` unset or `direct`):** Decided in
+    `build_request.py`, never by the model. Requires an exact
+    `## Review (state: APPROVED, head: <sha>)` header for the current head, an untruncated
+    summary ending in an empty `Blocking Findings` section, project outcomes limited to
+    `success`/`skipped` (with at least one `success`), and no extra instructions. A bare
+    merge-only command can qualify using the review account's standing approval of the head
+    under those same checks; the prompt may still send the agent back to the full review.
+    `full` always repeats the review.
   - **Clone mode (`GEMINI_AGENT_CLONE`):** Unset or `full` uses the API's full clone.
     `shallow` (opt-in) sends no repository source and instructs the agent to fetch head and
     base 50 commits deep (reviews always; merges only when code is needed).
-- **Frozen Gemini CLI fallback (`vars.GEMINI_ENGINE=cli`, kept until `2.0.0`):** Any value
-  other than empty/`agent` routes to `gemini-review.yml` (two separate passes — code-review
-  with GitHub MCP `v0.27.0` and security with MCP `v0.18.0`, kept separate to avoid tool
-  collisions) and `gemini-merge.yml`. Models resolve `GEMINI_*_MODEL` -> `GEMINI_MODEL` ->
-  `gemini-flash-latest` (floating alias); `GEMINI_CLI_VERSION` defaults to `0.46.0`; supports
-  `GOOGLE_API_KEY` and GCP/Vertex WIF. Keep frozen: the engine predicate is the only edit
-  allowed for agent-path work. See `docs/ARCHITECTURE.md` before modifying it.
+- **Frozen Gemini CLI fallback (maintainer policy: keep frozen until `2.0.0`):** In
+  dispatch, any `vars.GEMINI_ENGINE` value other than empty/`agent` (documented: `cli`)
+  routes to `gemini-review.yml` (two separate passes — code-review with GitHub MCP `v0.27.0`
+  and security with MCP `v0.18.0`, kept separate to avoid tool collisions) and
+  `gemini-merge.yml` (both workflows remain directly callable outside dispatch). Models
+  resolve `GEMINI_*_MODEL` -> `GEMINI_MODEL` -> `gemini-flash-latest` (floating alias);
+  `GEMINI_CLI_VERSION` defaults to `0.46.0`; supports `GOOGLE_API_KEY` and GCP/Vertex WIF.
+  Keep frozen: the engine predicate is the only edit allowed for agent-path work. See
+  `docs/ARCHITECTURE.md` before modifying it.
 
 ### Variables & Secrets
 
@@ -125,21 +136,29 @@ composite action, or template.
   `GEMINI_MERGE_MODEL`, `GEMINI_CLI_VERSION`, `GEMINI_DEBUG`, `UPLOAD_ARTIFACTS`,
   `GOOGLE_CLOUD_*`, `GCP_WIF_PROVIDER`, `SERVICE_ACCOUNT_EMAIL`, `GOOGLE_GENAI_USE_*`.)*
 - **Secrets (`secrets.*`):** `GEMINI_API_KEY`, `APP_PRIVATE_KEY` (GitHub App identity),
-  `CUSTOM_TOKEN` (JS CI private packages), `GOOGLE_API_KEY` (frozen CLI fallback).
+  `CUSTOM_TOKEN` (npm private packages in `ci-npm.yml`), `GOOGLE_API_KEY` (frozen CLI
+  fallback).
 
 ### CI, Security Scan & Composite Actions
 
-- **`reusable-ci.yml`:** Dispatches `language` (`javascript`/`python`/`php`/`java`) to
-  `ci-{npm,python,php,java}.yml` and outputs `outcome`. Accepts `working-directory`,
-  `extensions`, `run-lint`/`run-test`/`run-build`, `build-before-test` (JS), `ref`, and
-  optional `CUSTOM_TOKEN`.
+- **`reusable-ci.yml`:** Dispatches required `language` (`javascript`/`python`/`php`/`java`)
+  and `language-version` to `ci-{npm,python,php,java}.yml` and outputs `outcome`. Accepts
+  `working-directory`, `extensions` (PHP extensions / Java apt packages),
+  `run-lint`/`run-test`/`run-build`, `build-before-test` (JS), and `ref`. Note:
+  `reusable-ci.yml` declares **no** `secrets:` block and forwards inherited secrets to
+  `ci-npm.yml` (which declares optional `CUSTOM_TOKEN` -> `NODE_AUTH_TOKEN`, same-owner
+  only — the template's explicit-map comment conflicts with that interface).
 - **`reusable-security-scan.yml`:** Dependency audits (`npm audit`, `pip-audit`,
-  `composer audit --locked`, Trivy for Java) plus optional CodeQL (`scan-code`). Never
-  builds untrusted PRs. Outputs `outcome`. Default `fail-on: new` (`all`, by input or
-  `vars.SECURITY_SCAN_FAIL_ON`, is strict) audits head, checks out base via
-  `actions/scan-base`, audits base under its own settings, and compares strictly via
-  `actions/compare-advisories` — failing closed unless base also failed and every head
-  finding exists on base. The strict step stays byte-for-byte for any other value.
+  `composer audit --locked`, Trivy for Java) omit a project build step (though `pip-audit`
+  can invoke a dependency's build backend for metadata); opt-in CodeQL (`scan-code: true`)
+  runs `autobuild` on the selected ref. Outputs `outcome`. Under default `fail-on: new`
+  (`all`, by input or `vars.SECURITY_SCAN_FAIL_ON`, is strict), push/schedule runs stay
+  strict; PR runs audit head, find/validate the PR base SHA via `actions/scan-base`, and
+  check it out via `actions/checkout` only when usable. A successful head audit passes on
+  its recorded status; a failed head passes only with readable reports, a usable failed base
+  audit, and compatible settings compared strictly via `actions/compare-advisories` (no
+  usable base -> every head finding counts as new). The strict step stays byte-for-byte for
+  any other value.
 - **Composite actions (`actions/<name>`):** `setup-{node,python,php,java}-env`
   (`setup-java-env` auto-detects Maven/Gradle, outputs `build-tool`, and uses explicit
   `actions/cache` with `restore-keys` prefix fallback rather than setup-java's built-in
@@ -155,12 +174,13 @@ uses: zmihai/.github/.github/workflows/reusable-ci.yml@vX.Y.Z
 uses: zmihai/.github/actions/setup-node-env@vX.Y.Z
 ```
 
-Callers run `reusable-gemini-guard.yml` first, then `reusable-ci.yml` and
-`reusable-security-scan.yml` per project (gated on `proceed`/`is_pr`/`is_fork`, passing
-`resolved_ref`), aggregate outcomes into a `projects` JSON array, and invoke dispatch with
-an explicit `secrets:` map (`secrets: inherit` does not cross owners).
-`workflow-templates/gemini.yml` is the canonical caller (including `pull_request:
-synchronize`, per-PR `concurrency`, and minimum `permissions`).
+Callers run `reusable-gemini-guard.yml` first; gate CI and security-scan jobs on
+`proceed && is_pr && !is_fork` (passing `resolved_ref`); aggregate outcomes into a
+`projects` JSON array (`working-directory`, `language`, `language-version`, `ci-outcome`,
+`scan-outcome`, kept aligned with the jobs); and invoke dispatch gated on `proceed && is_pr`
+(no `is_fork` gate so fork acks post) with an explicit `secrets:` map.
+`workflow-templates/gemini.yml` is the canonical caller (`pull_request: synchronize`, per-PR
+`concurrency`, minimum `permissions`).
 
 **Merge serialization is per PR** in the caller's `concurrency` group; merge workflows
 deliberately omit a concurrency group of their own (a former repo-wide group silently
@@ -178,14 +198,15 @@ auto-rebases.
   actions with `$/actions/<name>` (no `@ref`), resolving at the workflow's own commit.
   Never write `zmihai/.github/actions/...@vX.Y.Z` inside `.github/workflows/`, and never use
   `$/` inside `workflow-templates/`. Guarded by `tests/test_self_repository_refs.py`.
-- **Workflow lockfile (`.github/workflows/actions.lock`):** Third-party `uses:` lines name
-  full release tags (`actions/checkout@v6.0.2`); `gh actions-lock` records commits
-  (including transitive actions) for both this repo and callers.
+- **Workflow lockfile (`.github/workflows/actions.lock`):** Direct third-party `uses:` lines
+  in workflows and composite actions name full release tags (`actions/checkout@v6.0.2`);
+  `gh actions-lock` records commits (including transitive refs, which may be floating) and
+  the runner resolves from it when these reusable workflows run.
   - After changing any third-party `uses:` (in workflows or `actions/*/action.yml`), run
     `gh actions-lock` and commit both together (`--relock` advances floating refs). Never
     hand-edit or delete the lockfile.
-  - Never write a bare commit SHA in `uses:` (the runner silently ignores the lockfile when
-    refs mismatch, while `gh actions-lock --verify` still passes). Guarded by
+  - Never write a bare commit SHA in direct `uses:` (the runner silently ignores the lockfile
+    when refs mismatch, while `gh actions-lock --verify` still passes). Guarded by
     `tests/test_actions_lockfile.py`. The sole exception is the frozen CLI's
     `google-github-actions/run-gemini-cli` commit SHA.
   - The lockfile covers composite actions only when run through these workflows; direct
@@ -194,37 +215,54 @@ auto-rebases.
 
 ## AI-Agent / Automation Conventions & Gotchas
 
+### Repo Hygiene & Git
+
+- Fetch and reconcile with upstream before committing (Dependabot churn makes stale bases
+  costly). If a branch's upstream shows `[gone]`, confirm it was merged before deleting it
+  and returning to `master`.
+- Inspect/reply to inline PR comments via `gh api repos/{owner}/{repo}/pulls/{n}/comments`
+  and `.../comments/{comment_id}/replies` (if REST replies 404, use GraphQL).
+
 ### Merge & Prompt Policy (Both Engines)
 
-- **Merge safety policy:** Classify each failure **related** vs **unrelated/pre-existing**
-  (when in doubt -> related). Related failures must pass or be remediated; unrelated
-  pre-existing failures (including security) do not block. Any **Critical / High** review or
-  security finding -> **REQUEST_CHANGES** (never auto-merge past a Critical without a
-  confirm-fix-on-remote guard).
-- **Merge mechanism:** Agent engine merges **only** via `merge_pull_request` with
-  `expectedHeadSha` (no `gh` or token in the sandbox); frozen CLI fallback tries MCP
-  `merge_pull_request`, falling back to `gh pr merge <n> --squash` (token from env). Never
-  use `curl` with a token in argv, and never push/merge to the default branch — remediations
-  go to `head_ref`.
+- **Merge safety policy (prompt policy):** Classify each failure **related** vs
+  **unrelated/pre-existing** (when in doubt -> related). Related failures must pass or be
+  remediated; unrelated pre-existing failures (including security) do not block. Any
+  **Critical / High** review or security finding must block with **REQUEST_CHANGES**
+  (never re-enable auto-merging past a Critical without a confirm-fix-on-remote guard).
+- **Enforcement boundaries:** Deterministic workflow checks skip active pre-run
+  `CHANGES_REQUESTED` reviews and fail closed post-run unless the PR is merged or gained a
+  new decisive review ID (they do not verify which actor caused either outcome).
+  `expectedHeadSha` is a prompt instruction, and the remediation token can push to any
+  unprotected branch. Direct `git` pushes/merges to the default branch are forbidden;
+  remediations go to `head_ref`, while the supported PR merge tool squash-merges into base.
+- **Merge mechanism:** Agent engine merges **only** via `merge_pull_request` (no `gh` or
+  token in the sandbox); frozen CLI fallback tries MCP `merge_pull_request`, falling back
+  to `gh pr merge <n> --squash` (token from env). Never pass tokens in argv (`curl`).
 - **Prompt authoring (`.github/commands/*.toml`):** Write `mcp_github_*`-prefixed tool names
-  (`build_request.py` maps them to bare `<name>` tools for the hosted MCP server on the
-  agent engine). Never write literal `@{` or `!{` anywhere outside the
+  (`build_request.py` tells the agent they are the `<name>` tools of the hosted `github`
+  MCP server and sets `X-MCP-Tools`). Never write literal `@{` or `!{` anywhere outside the
   `@{.gemini-context.json}` placeholder. Inject JSON arrays like `PROJECTS` with
   `jq --argjson`, never `--arg`.
 
 ### Frozen Gemini CLI Gotchas (Only When Touching `gemini-{review,merge}.yml`)
 
-- `gemini-flash-latest` is a deliberate floating alias; `GEMINI_CLI_VERSION` defaults to
-  pinned `0.46.0` (newer releases tighten env/MCP permissions).
-- Keep `GEMINI_DEBUG` off (multi-MB stderr exceeds Actions' template size limit); use
-  `UPLOAD_ARTIFACTS=true` — MCP tool calls appear only in `telemetry.log`.
+- `gemini-flash-latest` is a deliberate floating alias — do not propose upgrading it.
+  `GEMINI_CLI_VERSION` defaults to pinned `0.46.0` (newer releases tighten env/MCP
+  permissions).
+- Keep `GEMINI_DEBUG` off (unset falls back to `ACTIONS_STEP_DEBUG`; multi-MB stderr can
+  exceed Actions' template size limit). For observability use `UPLOAD_ARTIFACTS=true` — MCP
+  calls appear only in `telemetry.log` (note: the security pass writes
+  `telemetry-security.log` with artifact upload disabled, and `gemini-merge.yml`'s failure
+  diagnostic still mentions `GEMINI_DEBUG=true`).
 - `tools.core` must list `mcp_github_*` FQNs (acts as a global allowlist) and unscoped
   `"run_shell_command"` (no argument pattern) so YOLO/security passes can run `git diff`.
-- `@{file}` silently drops gitignored paths (verified in 0.46.0), so the CLI context file
-  stays at repo root as `.gemini-context.json` guarded by `git check-ignore` (the agent
-  engine uses `${RUNNER_TEMP}/gemini-context.json` instead). `install-gemini-commands` uses
-  non-colliding `pr-review`/`pr-merge` names because `run-gemini-cli` overwrites
-  `gemini-review.toml`.
+- `@{file}` silently drops gitignored paths (verified in 0.46.0), so **never move
+  `.gemini-context.json` back under `.gemini/`** (consumer repos may gitignore `.gemini/`);
+  keep it at repo root guarded by `git check-ignore` (the agent engine uses
+  `${RUNNER_TEMP}/gemini-context.json`). Unresolved `/command` names are treated as literal
+  prompt text without error; `install-gemini-commands` uses `pr-review`/`pr-merge` so
+  `run-gemini-cli` does not overwrite them with bundled `gemini-review.toml`.
 
 ### Permissions & Security Scanning
 
@@ -232,8 +270,9 @@ auto-rebases.
   against the caller's grant at startup regardless of `if:`. Jobs needing elevated
   permissions for an opt-in feature (e.g. CodeQL) must omit job-level `permissions:` and
   document the runtime grant opt-in callers must supply.
-- **No build on untrusted PRs:** Scans/audits must never build the project, run installer
-  scripts, or trigger build hooks (e.g. `pip install .` or compiling Java).
+- **No project build in dependency audits:** Audit jobs must never build the project, run
+  installer scripts, or trigger project build hooks (note: `pip-audit` can invoke a
+  dependency's build backend for metadata, and opt-in CodeQL runs `autobuild`).
 - **Static lockfile auditing:** Audit pre-existing lockfiles or export read-only without
   resolving (e.g. `uv export --frozen --no-emit-project --no-hashes`).
 - **Conditional tool installation:** Install auxiliary scanning tools (e.g. `uv`) only when
