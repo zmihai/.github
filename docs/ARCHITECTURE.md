@@ -326,7 +326,10 @@ reusable-gemini-dispatch.yml
 - **Merge.** Same token minting, blocking-review skip and durable-outcome gate as
   `gemini-merge.yml` (section 1.4). The agent has no other way to merge than
   `merge_pull_request`, and its prompt tells it to pass `expectedHeadSha` so that a commit it
-  has not seen is not merged. That part is a prompt instruction, not a deterministic gate.
+  has not seen is not merged. That part is a prompt instruction, not a deterministic gate. On
+  an MCP session or transport error (not a GitHub rejection), the merge prompt tells the agent
+  to check `pull_request_read` (`method="get"`) and retry `merge_pull_request` up to twice with
+  the same `expectedHeadSha`.
 - **Direct merge path.** `build_request.py` appends a "Direct merge path" section to the merge
   prompt, and cuts `issue_body` to 2,000 characters, when all of these hold in the Input Data:
   `additional_context` is empty; the first line of `review_summary` is exactly
@@ -339,7 +342,9 @@ reusable-gemini-dispatch.yml
   at least one is `success`. The section tells the
   agent to merge without re-reading the pull request and without a second review, and to
   return to the whole workflow when the summary names a Critical or High issue, and, when
-  the merge call fails, to submit an approving review of that head that states the failure. Anything else builds the previous prompt.
+  the merge call still fails (immediately on a GitHub rejection, or after up to two
+  check-and-retry attempts on an MCP session or transport error), to submit an approving review
+  of that head that states the failure. Anything else builds the previous prompt.
   A merge-only command runs no review job and hands over an empty `review_summary`. The
   dispatcher says so itself (`merge_only`: a merge-only command with nothing after it and a
   skipped review job), because an empty summary alone does not prove that no review job ran,

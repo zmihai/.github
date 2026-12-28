@@ -156,13 +156,33 @@ def test_clean_merge_takes_the_direct_path(tmp_path):
     direct_notes = prompt[prompt.index(DIRECT_HEADING):]
     # Both ways back to the workflow are spelled out.
     assert "describes a Critical or High issue" in direct_notes and "carry out the whole workflow above" in direct_notes
-    assert "When the call fails" in direct_notes and "do not call it again" in direct_notes
+    assert 'except the `method="get"` merged-state check below after an MCP' in direct_notes
+    assert "MCP session with server terminated" in direct_notes
+    assert f'follow the\n  check-and-retry rule above with `expectedHeadSha` "{HEAD}"' in direct_notes
+    assert "do not call\n  `merge_pull_request` again" in direct_notes
     assert f'commitID "{HEAD}"' in direct_notes and 'event "APPROVE"' in direct_notes
     assert "OUTCOME: APPROVED_NOT_MERGED" in direct_notes
     # The long description is cut, and says so.
     assert LONG_BODY not in prompt
     assert LONG_BODY[:2000].rstrip() in prompt
     assert "[Pull request description cut at 2,000 characters for the direct merge path.]" in prompt
+
+
+def test_merge_notes_allow_bounded_retry_on_mcp_transport_errors(tmp_path):
+    _, prompt = merge_input(tmp_path, clean_context(), MERGE_PATH="full")
+
+    assert DIRECT_HEADING not in prompt
+    assert "MCP session with server terminated" in prompt
+    assert '`pull_request_read` with `method="get"`' in prompt
+    assert "OUTCOME: MERGED" in prompt
+    assert "up to two retries (three merge attempts in all)" in prompt
+    assert "Do not retry `merge_pull_request` for any other error." in prompt
+
+    review_result, review_request = build(tmp_path, "review")
+    assert review_result.returncode == 0, review_result.stderr
+    review_prompt = json.loads(review_request.read_text(encoding="utf-8"))["input"]
+    assert "MCP session with server terminated" not in review_prompt
+    assert "Do not retry `merge_pull_request`" not in review_prompt
 
 
 def test_skipped_outcomes_beside_a_success_still_take_the_direct_path(tmp_path):
