@@ -76,6 +76,34 @@ MERGE_NOTES = """
   merge_method "squash"; the `gh pr merge` fallback does not exist here.
 - Always pass `expectedHeadSha` to `merge_pull_request`, so that a commit you have not seen is
   never merged: "{head}" when you pushed nothing, or the commit you pushed in Step 2.5.
+- **Check-and-retry rule for `merge_pull_request`:** A `merge_pull_request` result with
+  `"merged": true` confirms the merge on either path; do not re-read the pull request, and
+  end with `OUTCOME: MERGED`. If `merge_pull_request` fails with an MCP session, transport,
+  or upstream server error (such as `MCP session with server terminated`, a dropped
+  connection, a timeout, or an HTTP 5xx error) — never on a GitHub rejection such as branch
+  protection, a conflict, a head mismatch, or a pull request that is not mergeable — check
+  `pull_request_read` with `method="get"` (retrying the read once if it hits a transport
+  error) to decide what happened before any retry or fallback:
+  - Treat `merged: true` or a non-null `merged_at` as **merged**: stop and end with
+    `OUTCOME: MERGED`.
+  - Treat a valid response with `state: "open"` and neither `merged: true` nor a non-null
+    `merged_at` (`merged` may be omitted when false) as **open and unmerged**. If the latest
+    merge attempt failed with such a transport or server error and fewer than three merge
+    attempts have been made, retry `merge_pull_request` with `merge_method: "squash"` and the
+    same `expectedHeadSha` (at most two retries — three merge attempts in all). If that retry
+    also hits a transport or server error, gets a rejection, or returns a non-error result
+    without `"merged": true`, run this `method="get"` check once more after it (in case the
+    earlier attempt landed late) before concluding.
+  - Otherwise — if the read still fails or lacks `state`, if the pull request is closed
+    unmerged, if a retry was rejected or returned a non-error result without `"merged": true`
+    (after its follow-up check), or if all three attempts have been made (after the final
+    check) — stop without calling `merge_pull_request` again, report what happened
+    (distinguishing a confirmed unmerged pull request from an unconfirmed merge when the check
+    could not be read), and end with `OUTCOME: APPROVED_NOT_MERGED`.
+  If the first call fails with any other error or returns a non-error result without
+  `"merged": true` that is not a transport or server error, do not retry `merge_pull_request`
+  or attempt a `gh` command: report the error or result (stating that the merge status is
+  unknown without a `method="get"` read) and end with `OUTCOME: APPROVED_NOT_MERGED`.
 - Step 2.5 (remediation) applies. Push a fix only with
   `git push origin HEAD:refs/heads/<head_ref>`, with the literal `head_ref` from the Input Data.
   Never force-push and never push to any other branch or tag. After the push, run
@@ -122,7 +150,8 @@ for a check that project does not have). The code review of Step 1
 is therefore done, and its result is the Review Summary in the Input Data.
 
 - Do not repeat the review. Do not read the pull request, its files, its diff or its reviews
-  with `pull_request_read`, and run no shell command.
+  with `pull_request_read` (except the `method="get"` merged-state check below after an MCP
+  session, transport, or upstream server error), and run no shell command.
 - Read the Review Summary. Its Blocking Findings section holds only `None.`, but when anything else
   in it describes a Critical or High issue, or anything in the
   Input Data gives you a concrete reason to doubt the change, leave this path: ignore this
@@ -130,10 +159,22 @@ is therefore done, and its result is the Review Summary in the Input Data.
 - Otherwise call `merge_pull_request` now, with merge_method "squash" and expectedHeadSha
   "{head}". Do not create or submit a review first: the approval is already on the pull request.
 - A result that says `"merged": true` confirms the merge; do not read the pull request again.
-- When the call fails or its result does not say that, do not call it again. Create a pending
-  review with commitID "{head}" and submit it with event "APPROVE" and a summary that says the
-  change was approved but the merge call failed, and quotes the reason the call gave. Then end
-  with OUTCOME: APPROVED_NOT_MERGED.
+- When any merge attempt fails with an MCP session, transport, or upstream server error (such
+  as `MCP session with server terminated`, a dropped connection, a timeout, or an HTTP 5xx
+  error), stay in the check-and-retry rule above with `expectedHeadSha` "{head}" until it
+  finishes (at most two retries — three merge attempts in all — including the follow-up
+  `method="get"` check after any further attempt that fails, is rejected, or returns a
+  non-error result without `"merged": true`). Only after that rule finishes without confirming
+  a merge — or immediately if the first call fails with any other error or returns a result
+  without `"merged": true` that is not such an error — do not call `merge_pull_request`
+  again: submit a single approving review in one `pull_request_review_write` call with
+  `method: "create"`, `commitID: "{head}"`, `event: "APPROVE"`, and a `body` that says the
+  change was approved, reports the merge error(s) or result, and states whether a
+  `method="get"` read confirmed the pull request unmerged or its merge status is unknown
+  (a rejection alone does not confirm it is unmerged). Do not use `submit_pending` here, so a
+  stale pending review cannot be published instead. Only report that review as submitted if
+  the review tool confirmed it; otherwise report that the approval submission failed or could
+  not be confirmed. Then end with OUTCOME: APPROVED_NOT_MERGED.
 - The pull request description in the Input Data may have been cut short for this path.
 """
 
