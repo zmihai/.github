@@ -345,9 +345,11 @@ reusable-gemini-dispatch.yml
   agent to merge without re-reading the pull request (except the `method="get"` merged-state
   check after an MCP session or transport error) and without a second review, and to
   return to the whole workflow when the summary names a Critical or High issue, and, when
-  the merge call still fails (immediately on a GitHub rejection, or after up to two
-  check-and-retry attempts on an MCP session or transport error), to submit an approving review
-  of that head that states the failure. Anything else builds the previous prompt.
+  the merge call still fails (immediately on a GitHub rejection with no preceding transport
+  error, or after the check-and-retry rule finishes without confirming a merge on an MCP
+  session or transport error), to submit an approving review of that head that states the
+  failure and whether the merge status was confirmed unmerged or unknown. Anything else
+  builds the previous prompt.
   A merge-only command runs no review job and hands over an empty `review_summary`. The
   dispatcher says so itself (`merge_only`: a merge-only command with nothing after it and a
   skipped review job), because an empty summary alone does not prove that no review job ran,

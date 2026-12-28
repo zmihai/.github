@@ -159,9 +159,12 @@ def test_clean_merge_takes_the_direct_path(tmp_path):
     assert 'except the `method="get"` merged-state check below after an MCP' in direct_notes
     assert prompt.index("up to two retries") < prompt.index(DIRECT_HEADING)
     assert "MCP session with server terminated" in direct_notes
-    assert f'follow the\n  check-and-retry rule above with `expectedHeadSha` "{HEAD}"' in direct_notes
-    assert 'a result without `"merged": true` that is\n  not such an error' in direct_notes
-    assert "do not call `merge_pull_request` again:" in direct_notes
+    assert f'stay in the\n  check-and-retry rule above with `expectedHeadSha` "{HEAD}" until it finishes' in direct_notes
+    assert 'including its final `method="get"` check after the\n  last attempt or after a rejected retry' in direct_notes
+    assert 'immediately if the first call fails with any other error or returns a result\n  without `"merged": true` that is not such an error' in direct_notes
+    assert "confirmed unmerged or its merge status could not be confirmed" in direct_notes
+    assert "Only report that review as submitted if the review tool confirmed it" in direct_notes
+    assert "do not call `merge_pull_request`\n  again:" in direct_notes
     assert f'commitID "{HEAD}"' in direct_notes and 'event "APPROVE"' in direct_notes
     assert "OUTCOME: APPROVED_NOT_MERGED" in direct_notes
     # The long description is cut, and says so.
@@ -180,13 +183,15 @@ def test_merge_notes_allow_bounded_retry_on_mcp_transport_errors(tmp_path):
     assert "up to two retries (three merge attempts in all)" in prompt
     assert "including after the third attempt fails or after a retry gets a rejection" in prompt
     assert "If the check cannot be read, the pull request is closed\n  unmerged, or the retries are used up without a merge" in prompt
-    assert "Do not retry\n  `merge_pull_request` for any other error." in prompt
+    assert "distinguishing a confirmed unmerged pull request from an\n  unconfirmed merge when the check could not be read" in prompt
+    assert "Do not retry `merge_pull_request` for any other error." in prompt
 
     review_result, review_request = build(tmp_path, "review")
     assert review_result.returncode == 0, review_result.stderr
     review_prompt = json.loads(review_request.read_text(encoding="utf-8"))["input"]
-    assert "MCP session with server terminated" not in review_prompt
-    assert "Do not retry `merge_pull_request`" not in review_prompt
+    review_prompt_flat = " ".join(review_prompt.split())
+    assert "MCP session with server terminated" not in review_prompt_flat
+    assert "Do not retry `merge_pull_request`" not in review_prompt_flat
 
 
 def test_skipped_outcomes_beside_a_success_still_take_the_direct_path(tmp_path):
