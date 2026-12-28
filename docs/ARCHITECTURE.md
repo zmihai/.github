@@ -327,11 +327,16 @@ reusable-gemini-dispatch.yml
   `gemini-merge.yml` (section 1.4). The agent has no other way to merge than
   `merge_pull_request`, and its prompt tells it to pass `expectedHeadSha` so that a commit it
   has not seen is not merged. That part is a prompt instruction, not a deterministic gate. On
-  an MCP session or transport error (not a GitHub rejection), the merge prompt tells the agent
-  to check `pull_request_read` (`method="get"`) and, if still open and unmerged, retry
-  `merge_pull_request` up to twice with the same `expectedHeadSha` (stopping with
-  `OUTCOME: MERGED` if the check shows it already merged, and checking once more after the
-  last attempt or a rejected retry before concluding it did not).
+  an MCP session, transport, or upstream server error (not a GitHub rejection), the merge
+  prompt tells the agent to check `pull_request_read` (`method="get"`) and, if a valid
+  response shows `state: "open"` without `merged: true` or a non-null `merged_at` and the latest merge
+  attempt hit a transport or server error, retry `merge_pull_request` up to twice with the
+  same `expectedHeadSha`. A `"merged": true` result on either path confirms the merge with no
+  re-read; after any subsequent failed, rejected, or non-`"merged": true` retry, the agent
+  runs one follow-up `method="get"` check before concluding (stopping with `OUTCOME: MERGED`
+  if merged, retrying again if that check shows it open and unmerged after a transport or
+  server error with fewer than three attempts made, and otherwise ending with
+  `OUTCOME: APPROVED_NOT_MERGED`).
 - **Direct merge path.** `build_request.py` appends a "Direct merge path" section to the merge
   prompt, and cuts `issue_body` to 2,000 characters, when all of these hold in the Input Data:
   `additional_context` is empty; the first line of `review_summary` is exactly
@@ -343,13 +348,14 @@ reusable-gemini-dispatch.yml
   carry at least one key ending in `outcome`, every such value is `success` or `skipped`, and
   at least one is `success`. The section tells the
   agent to merge without re-reading the pull request (except the `method="get"` merged-state
-  check after an MCP session or transport error) and without a second review, and to
-  return to the whole workflow when the summary names a Critical or High issue, and, when
-  the merge call still fails (immediately on a GitHub rejection with no preceding transport
-  error, or after the check-and-retry rule finishes without confirming a merge on an MCP
-  session or transport error), to submit an approving review of that head that states the
-  failure and whether the merge status was confirmed unmerged or unknown. Anything else
-  builds the previous prompt.
+  check after an MCP session, transport, or upstream server error) and without a second
+  review, and to fall back to the whole workflow when the summary names a Critical or High
+  issue, and, when the merge call still fails (immediately on a GitHub rejection or
+  non-`"merged": true` result with no preceding transport or server error, or after the
+  check-and-retry rule finishes without confirming a merge), to submit a single approving
+  review (`method: "create"`, not `submit_pending`) of that head that reports the error or
+  result and states whether a `method="get"` read confirmed it unmerged or its merge status
+  is unknown. Anything else builds the previous prompt.
   A merge-only command runs no review job and hands over an empty `review_summary`. The
   dispatcher says so itself (`merge_only`: a merge-only command with nothing after it and a
   skipped review job), because an empty summary alone does not prove that no review job ran,

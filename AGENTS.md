@@ -241,8 +241,11 @@ auto-rebases.
   unprotected branch. Direct `git` pushes/merges to the default branch are forbidden; remediations go to
   `head_ref`, while the supported PR merge tool squash-merges into base.
 - **Merge mechanism:** Agent engine merges **only** via `merge_pull_request` (no `gh` or
-  token in the sandbox); frozen CLI fallback tries MCP `merge_pull_request`, falling back
-  to `gh pr merge <n> --squash` (token from env). Never pass tokens in argv (`curl`).
+  token in the sandbox), with a prompt-level bounded check-and-retry rule (up to two
+  `pull_request_read(method="get")`-checked retries on MCP session, transport, or upstream
+  5xx errors; never on GitHub rejections). Frozen CLI fallback tries MCP `merge_pull_request`,
+  falling back to `gh pr merge <n> --squash` (token from env). Never pass tokens in argv
+  (`curl`).
 - **Prompt authoring (`.github/commands/*.toml`):** Write `mcp_github_*`-prefixed tool names
   (`build_request.py` tells the agent they are the `<name>` tools of the hosted `github`
   MCP server and sets `X-MCP-Tools`). Never write literal `@{` or `!{` anywhere outside the
