@@ -328,8 +328,10 @@ reusable-gemini-dispatch.yml
   `merge_pull_request`, and its prompt tells it to pass `expectedHeadSha` so that a commit it
   has not seen is not merged. That part is a prompt instruction, not a deterministic gate. On
   an MCP session or transport error (not a GitHub rejection), the merge prompt tells the agent
-  to check `pull_request_read` (`method="get"`) and retry `merge_pull_request` up to twice with
-  the same `expectedHeadSha`.
+  to check `pull_request_read` (`method="get"`) and, if still open and unmerged, retry
+  `merge_pull_request` up to twice with the same `expectedHeadSha` (stopping with
+  `OUTCOME: MERGED` if the check shows it already merged, and checking once more after the
+  last attempt or a rejected retry before concluding it did not).
 - **Direct merge path.** `build_request.py` appends a "Direct merge path" section to the merge
   prompt, and cuts `issue_body` to 2,000 characters, when all of these hold in the Input Data:
   `additional_context` is empty; the first line of `review_summary` is exactly
@@ -340,7 +342,8 @@ reusable-gemini-dispatch.yml
   nothing but `None.` after it (alone, or as the single list item `- None.` / `* None.`); `projects` is a non-empty list of objects that each
   carry at least one key ending in `outcome`, every such value is `success` or `skipped`, and
   at least one is `success`. The section tells the
-  agent to merge without re-reading the pull request and without a second review, and to
+  agent to merge without re-reading the pull request (except the `method="get"` merged-state
+  check after an MCP session or transport error) and without a second review, and to
   return to the whole workflow when the summary names a Critical or High issue, and, when
   the merge call still fails (immediately on a GitHub rejection, or after up to two
   check-and-retry attempts on an MCP session or transport error), to submit an approving review

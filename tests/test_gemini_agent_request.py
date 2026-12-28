@@ -157,9 +157,11 @@ def test_clean_merge_takes_the_direct_path(tmp_path):
     # Both ways back to the workflow are spelled out.
     assert "describes a Critical or High issue" in direct_notes and "carry out the whole workflow above" in direct_notes
     assert 'except the `method="get"` merged-state check below after an MCP' in direct_notes
+    assert prompt.index("up to two retries") < prompt.index(DIRECT_HEADING)
     assert "MCP session with server terminated" in direct_notes
     assert f'follow the\n  check-and-retry rule above with `expectedHeadSha` "{HEAD}"' in direct_notes
-    assert "do not call\n  `merge_pull_request` again" in direct_notes
+    assert 'a result without `"merged": true` that is\n  not such an error' in direct_notes
+    assert "do not call `merge_pull_request` again:" in direct_notes
     assert f'commitID "{HEAD}"' in direct_notes and 'event "APPROVE"' in direct_notes
     assert "OUTCOME: APPROVED_NOT_MERGED" in direct_notes
     # The long description is cut, and says so.
@@ -174,9 +176,11 @@ def test_merge_notes_allow_bounded_retry_on_mcp_transport_errors(tmp_path):
     assert DIRECT_HEADING not in prompt
     assert "MCP session with server terminated" in prompt
     assert '`pull_request_read` with `method="get"`' in prompt
-    assert "OUTCOME: MERGED" in prompt
+    assert "stop and end with `OUTCOME: MERGED`" in prompt
     assert "up to two retries (three merge attempts in all)" in prompt
-    assert "Do not retry `merge_pull_request` for any other error." in prompt
+    assert "including after the third attempt fails or after a retry gets a rejection" in prompt
+    assert "If the check cannot be read, the pull request is closed\n  unmerged, or the retries are used up without a merge" in prompt
+    assert "Do not retry\n  `merge_pull_request` for any other error." in prompt
 
     review_result, review_request = build(tmp_path, "review")
     assert review_result.returncode == 0, review_result.stderr
