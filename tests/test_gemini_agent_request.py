@@ -164,6 +164,7 @@ def test_clean_merge_takes_the_direct_path(tmp_path):
     assert 'immediately if the first call fails with any other error or returns a result\n  without `"merged": true` that is not such an error' in direct_notes
     assert "confirmed unmerged or its merge status could not be confirmed" in direct_notes
     assert "Only report that review as submitted if the review tool confirmed it" in direct_notes
+    assert "the approval submission failed or could not be confirmed" in direct_notes
     assert "do not call `merge_pull_request`\n  again:" in direct_notes
     assert f'commitID "{HEAD}"' in direct_notes and 'event "APPROVE"' in direct_notes
     assert "OUTCOME: APPROVED_NOT_MERGED" in direct_notes
@@ -182,8 +183,8 @@ def test_merge_notes_allow_bounded_retry_on_mcp_transport_errors(tmp_path):
     assert "stop and end with `OUTCOME: MERGED`" in prompt
     assert "up to two retries (three merge attempts in all)" in prompt
     assert "including after the third attempt fails or after a retry gets a rejection" in prompt
-    assert "If the check cannot be read, the pull request is closed\n  unmerged, or the retries are used up without a merge" in prompt
-    assert "distinguishing a confirmed unmerged pull request from an\n  unconfirmed merge when the check could not be read" in prompt
+    assert "If the check cannot be read, the pull request is closed\n  unmerged, a retry was rejected, or the retries are used up without a merge" in prompt
+    assert "distinguishing a confirmed unmerged pull\n  request from an unconfirmed merge when the check could not be read" in prompt
     assert "Do not retry `merge_pull_request` for any other error." in prompt
 
     review_result, review_request = build(tmp_path, "review")

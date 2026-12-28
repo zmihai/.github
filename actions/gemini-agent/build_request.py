@@ -88,9 +88,9 @@ MERGE_NOTES = """
   `method="get"` check once more before concluding the pull request was not merged —
   including after the third attempt fails or after a retry gets a rejection (in case the
   earlier attempt landed late). If the check cannot be read, the pull request is closed
-  unmerged, or the retries are used up without a merge, do not call `merge_pull_request`
-  again; report what happened — distinguishing a confirmed unmerged pull request from an
-  unconfirmed merge when the check could not be read — and end with
+  unmerged, a retry was rejected, or the retries are used up without a merge, do not call
+  `merge_pull_request` again; report what happened — distinguishing a confirmed unmerged pull
+  request from an unconfirmed merge when the check could not be read — and end with
   `OUTCOME: APPROVED_NOT_MERGED`. Do not retry `merge_pull_request` for any other error.
 - Step 2.5 (remediation) applies. Push a fix only with
   `git push origin HEAD:refs/heads/<head_ref>`, with the literal `head_ref` from the Input Data.
@@ -158,8 +158,8 @@ is therefore done, and its result is the Review Summary in the Input Data.
   and a summary that says the change was approved, states whether the pull request is
   confirmed unmerged or its merge status could not be confirmed, and quotes the error(s) the
   call(s) gave. Only report that review as submitted if the review tool confirmed it;
-  otherwise report that the approval submission failed too. Then end with
-  OUTCOME: APPROVED_NOT_MERGED.
+  otherwise report that the approval submission failed or could not be confirmed. Then end
+  with OUTCOME: APPROVED_NOT_MERGED.
 - The pull request description in the Input Data may have been cut short for this path.
 """
 
