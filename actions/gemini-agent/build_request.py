@@ -100,7 +100,10 @@ MERGE_NOTES = """
     check) — stop without calling `merge_pull_request` again, report what happened
     (distinguishing a confirmed unmerged pull request from an unconfirmed merge when the check
     could not be read), and end with `OUTCOME: APPROVED_NOT_MERGED`.
-  Do not retry `merge_pull_request` for any other error.
+  If the first call fails with any other error or returns a non-error result without
+  `"merged": true` that is not a transport or server error, do not retry `merge_pull_request`
+  or attempt a `gh` command: report the error or result (stating that the merge status is
+  unknown without a `method="get"` read) and end with `OUTCOME: APPROVED_NOT_MERGED`.
 - Step 2.5 (remediation) applies. Push a fix only with
   `git push origin HEAD:refs/heads/<head_ref>`, with the literal `head_ref` from the Input Data.
   Never force-push and never push to any other branch or tag. After the push, run
